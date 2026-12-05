@@ -137,7 +137,7 @@ fn open_folder(path: &Path) {
     let _ = std::process::Command::new(prog).arg(dir).spawn();
 }
 
-fn install_fonts(ctx: &egui::Context) {
+fn font_definitions() -> egui::FontDefinitions {
     let mut fonts = egui::FontDefinitions::default();
     fonts.font_data.insert(
         "vazir".to_owned(),
@@ -152,11 +152,28 @@ fn install_fonts(ctx: &egui::Context) {
             list.insert(0, "vazir".to_owned());
         }
     }
+    // Every FontFamily::Name used anywhere in the UI must be bound here,
+    // or epaint panics at layout time ("is not bound to any fonts").
+    fonts.families.insert(
+        egui::FontFamily::Name("vazir".into()),
+        vec!["vazir".to_owned()],
+    );
     fonts.families.insert(
         egui::FontFamily::Name("vazir-bold".into()),
         vec!["vazir-bold".to_owned(), "vazir".to_owned()],
     );
-    ctx.set_fonts(fonts);
+    fonts
+}
+
+/// Install the Vazirmatn fonts on the context.
+///
+/// MUST be called before the first frame is laid out (from the eframe
+/// creation closure in main.rs). Calling `ctx.set_fonts` from inside
+/// `App::update` is too late: the first frame still lays out against the
+/// default font definitions, and any `FontFamily::Name("vazir-bold")`
+/// text panics in epaint (v1.1 crash, see BUILD_NOTES.md).
+pub(crate) fn install_fonts(ctx: &egui::Context) {
+    ctx.set_fonts(font_definitions());
 }
 
 fn bold(size: f32) -> egui::FontId {
@@ -281,7 +298,6 @@ pub struct App {
     settings_path: PathBuf,
     view: View,
     url_input: String,
-    fonts_done: bool,
     theme_key: (bool, usize),
     // ZIP selective-download offer
     zip_offer: Option<ZipOffer>,
@@ -317,7 +333,6 @@ impl App {
             settings_path,
             view: View::Downloads,
             url_input: String::new(),
-            fonts_done: false,
             theme_key: (false, usize::MAX),
             zip_offer: None,
             zip_result: Arc::new(Mutex::new(None)),
@@ -464,10 +479,9 @@ impl App {
 
 impl eframe::App for App {
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        if !self.fonts_done {
-            install_fonts(ctx);
-            self.fonts_done = true;
-        }
+        // Fonts are installed in the eframe creation closure (main.rs)
+        // before the first frame; installing them here would be too late
+        // for first-frame layout (v1.1 "vazir-bold" panic).
         self.apply_theme(ctx);
         ctx.request_repaint_after(Duration::from_millis(250));
 
@@ -1671,4 +1685,60 @@ fn switch_row(
         ui.label(if en { en_str } else { fa });
     });
     changed
+}
+
+#[cfg(test)]
+mod font_binding_tests {
+    use super::*;
+
+    /// Regression test for the v1.1 startup crash:
+    /// `FontFamily::Name("vazir-bold") is not bound to any fonts`
+    /// (epaint fonts.rs panic during first-frame layout).
+    ///
+    /// Exercises the exact layout path that panicked, headlessly:
+    /// the raw epaint Fonts built from `font_definitions()`, and a full
+    /// egui pass with fonts installed the way main.rs now installs them
+    /// (before the first frame).
+    #[test]
+    fn vazir_families_are_bound_and_layout_works() {
+        // 1) Raw epaint level: build Fonts from the same definitions the
+        //    app installs and lay out text with the bold named family —
+        //    this is precisely where epaint panicked.
+        let fonts = egui::epaint::Fonts::new(1.0, 2048, font_definitions());
+        let mut job = egui::epaint::text::LayoutJob::default();
+        job.append(
+            "RDM 123",
+            0.0,
+            egui::TextFormat {
+                font_id: bold(30.0),
+                ..Default::default()
+            },
+        );
+        job.append(
+            " regular",
+            0.0,
+            egui::TextFormat {
+                font_id: egui::FontId::new(
+                    14.0,
+                    egui::FontFamily::Name("vazir".into()),
+                ),
+                ..Default::default()
+            },
+        );
+        let galley = fonts.layout_job(job);
+        assert!(!galley.rows.is_empty(), "layout produced no rows");
+        assert!(galley.size().x > 0.0, "layout produced zero width");
+
+        // 2) Full egui pass, mirroring the fixed startup flow: install
+        //    fonts on the context BEFORE running the first frame, then
+        //    lay out bold() text inside the frame.
+        let ctx = egui::Context::default();
+        install_fonts(&ctx);
+        let _out = ctx.run(egui::RawInput::default(), |ctx| {
+            egui::CentralPanel::default().show(ctx, |ui| {
+                ui.label(egui::RichText::new("RDM").font(bold(30.0)));
+                ui.label(egui::RichText::new("body text").size(13.0));
+            });
+        });
+    }
 }

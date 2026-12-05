@@ -271,7 +271,15 @@ fn main() {
         match eframe::run_native(
             "RDM — Rust Download Manager",
             options,
-            Box::new(|_cc| Ok(Box::new(gui::App::new(manager)) as Box<dyn eframe::App>)),
+            Box::new(|cc| {
+                // Install fonts BEFORE the first frame is laid out.
+                // Doing this lazily inside App::update (v1.1) left the
+                // first frame on the default font definitions, and the
+                // header's FontFamily::Name("vazir-bold") text panicked
+                // in epaint: "is not bound to any fonts".
+                gui::install_fonts(&cc.egui_ctx);
+                Ok(Box::new(gui::App::new(manager)) as Box<dyn eframe::App>)
+            }),
         ) {
             Ok(()) => diag::log("GUI exited normally"),
             Err(e) => {
