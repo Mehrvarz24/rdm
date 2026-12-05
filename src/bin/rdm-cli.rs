@@ -1,27 +1,15 @@
-// Release Windows builds use the GUI subsystem: double-clicking
-// RDM.exe must open the program, not a console window. CLI use still
-// works — when arguments are present we attach to the parent console
-// (see `attach_parent_console`) so terminal output is not lost.
-#![cfg_attr(
-    all(windows, not(debug_assertions)),
-    windows_subsystem = "windows"
-)]
+//! rdm-cli — terminal frontend for the RDM library.
+//!
+//! (The desktop GUI is the Tauri app in `src-tauri/`; the egui shell
+//! that used to share this entry point was retired in v2.0 — see
+//! BUILD_NOTES.md.)
 
-mod dedupe;
-mod diag;
-mod engine;
-mod gui;
-mod revive;
-mod tasks;
-mod torrent;
-mod ytdlp;
-mod zipview;
-
-use engine::{Engine, EngineConfig, Progress, Status};
+use rdm::engine::{Engine, EngineConfig, Progress, Status};
+use rdm::tasks::{classify, human_bytes, human_speed, Kind};
+use rdm::{dedupe, diag, revive, torrent, ytdlp, zipview};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use tasks::{classify, human_bytes, human_speed, Kind};
 
 fn peak_rss_mb() -> Option<f64> {
     // Linux: VmHWM in /proc/self/status is the peak resident set size.
@@ -222,25 +210,6 @@ async fn cli_download(
     }
 }
 
-/// With the Windows GUI subsystem there is no console by default;
-/// when the user runs `rdm.exe <args>` from cmd/PowerShell, attach to
-/// that terminal's console so println!/eprintln! output still appears.
-/// (std's stdout/stderr handles are resolved lazily on first use, so
-/// attaching before any print is enough.)
-#[cfg(windows)]
-fn attach_parent_console() {
-    extern "system" {
-        fn AttachConsole(dw_process_id: u32) -> i32;
-    }
-    const ATTACH_PARENT_PROCESS: u32 = 0xFFFF_FFFF; // (DWORD)-1
-    unsafe {
-        AttachConsole(ATTACH_PARENT_PROCESS);
-    }
-}
-
-#[cfg(not(windows))]
-fn attach_parent_console() {}
-
 fn main() {
     diag::install_panic_hook();
     let args: Vec<String> = std::env::args().collect();
@@ -251,56 +220,16 @@ fn main() {
             .map(|p| p.display().to_string())
             .unwrap_or_else(|_| "?".into())
     ));
-    if args.len() < 2 {
-        // GUI mode (no arguments — the normal double-click path)
-        diag::log("mode: GUI");
-        let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
-        let manager = tasks::Manager::new(rt.handle().clone());
-        std::mem::forget(rt); // keep runtime alive for the GUI's lifetime
-        let options = eframe::NativeOptions {
-            viewport: egui::ViewportBuilder::default()
-                .with_inner_size([860.0, 560.0])
-                .with_min_inner_size([640.0, 420.0])
-                .with_title("RDM — Rust Download Manager"),
-            // Glow (OpenGL) everywhere: wgpu can fail to initialise on
-            // older Intel iGPUs, which previously killed the GUI
-            // silently before any window appeared.
-            renderer: eframe::Renderer::Glow,
-            ..Default::default()
-        };
-        match eframe::run_native(
-            "RDM — Rust Download Manager",
-            options,
-            Box::new(|cc| {
-                // Install fonts BEFORE the first frame is laid out.
-                // Doing this lazily inside App::update (v1.1) left the
-                // first frame on the default font definitions, and the
-                // header's FontFamily::Name("vazir-bold") text panicked
-                // in epaint: "is not bound to any fonts".
-                gui::install_fonts(&cc.egui_ctx);
-                Ok(Box::new(gui::App::new(manager)) as Box<dyn eframe::App>)
-            }),
-        ) {
-            Ok(()) => diag::log("GUI exited normally"),
-            Err(e) => {
-                diag::log(&format!("GUI FAILED to start: {}", e));
-                diag::show_error_box(
-                    "RDM — startup failed",
-                    &format!(
-                        "RDM could not open its window.\n\nError: {}\n\nDetails were written to:\n{}",
-                        e,
-                        diag::log_path().display()
-                    ),
-                );
-            }
-        }
-        return;
-    }
-    // CLI mode: get our output back when launched from a terminal.
-    attach_parent_console();
-    diag::log(&format!("mode: CLI, cmd={}", args[1]));
-
-    let cmd = args[1].as_str();
+    // No arguments: print help. (The GUI is the Tauri desktop app
+    // now; the egui shell that used to open here was retired in v2.0.)
+    let cmd_owned;
+    let cmd = if args.len() < 2 {
+        cmd_owned = "help".to_string();
+        cmd_owned.as_str()
+    } else {
+        args[1].as_str()
+    };
+    diag::log(&format!("mode: CLI, cmd={}", cmd));
     let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
     match cmd {
         "download" | "add" => {
@@ -496,7 +425,7 @@ fn main() {
         }
         "-h" | "--help" | "help" => {
             println!(
-                "rdm — fast, light download manager\n\nUsage:\n  rdm                                   open GUI\n  rdm download <url> [options]          download in terminal\n    -d, --dir <dir>                     target folder (default: downloads)\n    --kind http|video|torrent           force type (default: auto-detect)\n    --quality best|1080|720|480|audio   video quality (yt-dlp)\n    --ssd                               SSD-protection mode (big sequential writes)\n    --mirror <url>                      extra mirror for the same file (repeatable)\n  rdm probe <url>                       show size / range support\n  rdm zip-list <url>                    list entries inside a remote ZIP (range requests)\n  rdm zip-get <url> <entry> [-d dir]    extract one entry from a remote ZIP\n  rdm revive <url> [--name f] [--size n]  find mirrors for a dead link (Wayback Machine)\n  rdm dedupe <file>                     hash a local file and check the duplicate index"
+                "rdm — fast, light download manager\n\nUsage:\n  rdm                                   show this help (the GUI is the RDM desktop app)\n  rdm download <url> [options]          download in terminal\n    -d, --dir <dir>                     target folder (default: downloads)\n    --kind http|video|torrent           force type (default: auto-detect)\n    --quality best|1080|720|480|audio   video quality (yt-dlp)\n    --ssd                               SSD-protection mode (big sequential writes)\n    --mirror <url>                      extra mirror for the same file (repeatable)\n  rdm probe <url>                       show size / range support\n  rdm zip-list <url>                    list entries inside a remote ZIP (range requests)\n  rdm zip-get <url> <entry> [-d dir]    extract one entry from a remote ZIP\n  rdm revive <url> [--name f] [--size n]  find mirrors for a dead link (Wayback Machine)\n  rdm dedupe <file>                     hash a local file and check the duplicate index"
             );
         }
         other => {

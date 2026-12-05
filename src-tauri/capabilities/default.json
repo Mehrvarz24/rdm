@@ -1,0 +1,1 @@
+{"$schema":"../gen/schemas/desktop-schema.json","description":"Default capability set for the RDM main window. The app only uses its own custom commands (no shell/fs/dialog plugins), so core defaults are sufficient.","identifier":"default","permissions":["core:default"],"windows":["main"]}

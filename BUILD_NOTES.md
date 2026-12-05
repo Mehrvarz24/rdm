@@ -350,3 +350,108 @@ cross-build green; stripped exe replaced at
 (objdump: Subsystem 00000002, Windows GUI). Still build-verified only
 (no Windows/wine on this VM); if it fails again, `rdm.log` next to the
 exe will carry the new panic.
+
+## v2.0 Tauri migration (2026-12-05) — egui retired
+
+**Why:** v1.2 finally opened a window on the user's laptop, but egui
+cannot shape Arabic/Persian text (no bidi/reshaping — the UI rendered
+unshaped and reversed) and the main content below the header never
+laid out. The user approved the pivot: the shell becomes **Tauri v2**
+with the already-approved HTML design as the frontend (real browser
+text shaping/RTL) and the Rust engine completely unchanged.
+
+**Architecture:**
+- Root crate is now a **library** (`src/lib.rs`): `engine`, `dedupe`,
+  `zipview`, `revive`, `torrent`, `ytdlp`, `tasks`, `diag`, and
+  `settings` (the egui settings model moved verbatim out of gui.rs —
+  same JSON shape, same file: `%APPDATA%\RDM\settings.json` /
+  `~/.config/rdm/settings.json`; `Settings::apply(&Manager)` is the
+  old `sync_manager`, unchanged mapping). The CLI is
+  `src/bin/rdm-cli.rs` (old main.rs minus the GUI branch).
+  `src/gui.rs` and the eframe/egui dependencies are **deleted**.
+  Root `Cargo.toml` declares `[workspace] exclude = ["src-tauri"]` so
+  the shell can never break the library/CLI build.
+- `src-tauri/` is its own crate (binary **`rdm-tauri`**) with a path
+  dependency on the library. `tauri.conf.json`: productName RDM,
+  identifier `art.miors.rdm`, one 1100×760 window (min 640×480),
+  `frontendDist = ../ui`, `withGlobalTauri = true`, bundle inactive
+  (CI builds `--no-bundle`). `capabilities/default.json` grants only
+  `core:default` — the app uses no shell/fs/dialog plugins, only its
+  own commands. Release Windows builds use the GUI subsystem
+  (`windows_subsystem = "windows"` in non-debug), and `diag` logging
+  (rdm.log next to the exe + panic hook) is wired into the Tauri main
+  exactly as before.
+- **Command surface** (`src-tauri/src/main.rs`, all over the existing
+  `Manager`): `add_task(url, opts{quality, mirrors, dir})` (classifies
+  via `tasks::classify`, same as the CLI), `pause_task` (sets the
+  task's pause flag — the Manager has no pause method; same mechanism
+  the egui GUI used), `resume_task`, `remove_task`, `list_tasks`
+  (full snapshot: id, name, kind, url, dir, path, state, error, total,
+  downloaded, pct, speed_bps, eta_secs, connections, per-chunk segment
+  fractions, mirrors_used, lazy_kills, note), `zip_list`, `zip_get`
+  (extract + `note_task`), `revive`, `start_revived` (re-adds the
+  original URL with the candidate as mirror), `get_settings`,
+  `save_settings` (apply → persist), `default_settings`,
+  `open_folder`, `app_stats` (process RSS: Linux /proc, Windows
+  K32GetProcessMemoryInfo).
+- **Frontend** (`ui/index.html` = the approved design file, visuals
+  untouched): the mock data array and timers are gone. The page polls
+  `list_tasks` every 500 ms and re-renders (in-place updates when the
+  task set is unchanged), drives the speed card/chart/segment blocks
+  from live aggregates + the first running task's real segment
+  fractions, and the detail view from the per-task snapshot (its chart
+  is that task's own speed history). ZIP add → `zip_list` populates
+  the Features-section list with the archive's real entries («فقط
+  این» → `zip_get`; a whole-file row → `add_task`). Detail-view
+  «verify» on an errored task → `revive` candidates rendered inline
+  with per-candidate start buttons (`start_revived`). Copy uses
+  `navigator.clipboard` frontend-side. Settings controls bound to the
+  backend settings via `data-set` attributes (toggles: dedupe,
+  categorize, multi_source, http3, lazy_kill, revive_auto, autopilot,
+  schedule_enabled, ssd_mode — duplicates across sections stay in
+  sync) and by id (folder, speed cap, kill threshold, game cap, SSD
+  buffer, quality, torrent upload cap, schedule window); accent,
+  dark/light and FA/EN persist into the same settings file. If the
+  page is opened outside Tauri (plain browser), invokes fall back to
+  no-ops/defaults so the design still renders.
+
+**Verified locally (this VM):**
+- Root `cargo build --release` green; `rdm-cli help` and a live
+  `rdm-cli probe` against kernel.org both work.
+- System libs installed (webkit2gtk-4.1 2.52.6, gtk 3.24.41, soup
+  3.4.4). One environment workaround: the VM's local `libzstd1
+  (+hatch2)` build blocked `libzstd-dev`; a shim deb with the real
+  dev files and a version string matching the installed lib was
+  installed via dpkg — contained and reversible (`dpkg -r
+  libzstd-dev`).
+- `src-tauri`: `cargo check` green and a **full `cargo build`
+  links** a real Linux ELF binary. Headless smoke run: startup log
+  written, settings loaded from `~/.config/rdm/settings.json`,
+  Manager initialized; it then stops at GTK init because this VM has
+  no display — an environment limit, not a code failure.
+- Frontend JS passes `node --check`; all 16 settings toggles carry
+  `data-set` bindings (grep-verified).
+
+**CI-only / not verified here:** the Windows exe itself. The
+rewritten `.github/workflows/build.yml` (windows-latest: Rust +
+Node 20 + `@tauri-apps/cli@^2`, `npx tauri build --no-bundle` in
+src-tauri) produces `src-tauri/target/release/rdm-tauri.exe`, staged
+and uploaded as artifact **RDM-windows → RDM.exe**. Like every
+previous build, it is build-verified only until the user runs it on
+his laptop (no Windows/wine on this VM). Note the Tauri exe needs the
+WebView2 runtime on Windows (preinstalled on Windows 11 / current
+Windows 10).
+
+**Partial wiring (honest list, same status as the egui build):** the
+settings fields HTTP/3, speed cap, autopilot + cap, scheduling window,
+torrent upload cap, SSD buffer MB and auto-revive are persisted and
+(in the wired cases) applied to the Manager, but the engine still
+does not enforce them — reqwest here has no HTTP/3, and the
+scheduler/autopilot/limiters were never implemented in the engine.
+Frontend-only controls with no backend field at all (connections per
+file, chunk size, retry count, proxy select, output format, subtitle
+options, torrent port/DHT/seeding, schedule day chips, and the
+unbound notification/startup/clipboard toggles) keep the mock's
+UI-only behaviour. Engine limitations from the sections above
+(resume races, hash index trust, ZIP64 rejection, revive ranking)
+are unchanged.

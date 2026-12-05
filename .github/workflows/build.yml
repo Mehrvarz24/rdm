@@ -1,27 +1,43 @@
-name: Build RDM.exe (Windows)
+name: Build RDM (Windows)
 
 on:
   push:
-    branches: [ master ]
+    branches: [master]
   workflow_dispatch:
 
 jobs:
-  build-windows:
+  build:
     runs-on: windows-latest
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install Rust
+      - name: Install Rust (stable)
         uses: dtolnay/rust-toolchain@stable
 
-      - name: Build release
-        run: cargo build --release
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: src-tauri -> target
 
-      - name: Prepare artifact
+      - name: Setup Node
+        uses: actions/setup-node@v4
+        with:
+          node-version: 20
+
+      - name: Install Tauri CLI
+        run: npm install -g @tauri-apps/cli@^2
+
+      # Builds the Tauri shell (src-tauri) with the approved HTML
+      # frontend from ../ui. --no-bundle: we ship the bare exe.
+      - name: Build Tauri app (no bundle)
+        working-directory: src-tauri
+        run: npx tauri build --no-bundle
+
+      - name: Stage exe as RDM.exe
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist
-          Copy-Item target/release/rdm.exe dist/RDM.exe
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item src-tauri/target/release/rdm-tauri.exe dist/RDM.exe
           Get-Item dist/RDM.exe | Select-Object Name, Length
 
       - name: Upload RDM.exe
@@ -29,4 +45,5 @@ jobs:
         with:
           name: RDM-windows
           path: dist/RDM.exe
+          if-no-files-found: error
           retention-days: 30

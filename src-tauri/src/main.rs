@@ -1,0 +1,475 @@
+//! RDM desktop app (Tauri v2 shell).
+//!
+//! The frontend is the approved HTML design (`../ui/index.html`);
+//! this file is only a bridge: it exposes the existing `rdm` library
+//! (engine + `Manager`) as Tauri commands. No download logic lives
+//! here — classification, dedupe, mirrors, the lazy killer, SSD mode
+//! and friends all stay in the library, configured through
+//! `rdm::settings::Settings` exactly as the retired egui GUI did.
+
+// Release Windows builds use the GUI subsystem (no console window).
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+
+use rdm::engine::Status;
+use rdm::settings::Settings;
+use rdm::tasks::{classify, Kind, Manager, Task};
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex};
+
+struct AppState {
+    manager: Arc<Manager>,
+    settings: Mutex<Settings>,
+    settings_path: PathBuf,
+}
+
+// ---------------------------------------------------------------------------
+// Snapshots (library state -> JSON for the frontend)
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct TaskSnapshot {
+    id: u64,
+    name: String,
+    /// "http" | "video" | "torrent"
+    kind: String,
+    url: String,
+    /// Folder the download was started in.
+    dir: String,
+    /// Final file path once known.
+    path: Option<String>,
+    /// "running" | "paused" | "done" | "error"
+    state: String,
+    error: Option<String>,
+    total: u64,
+    downloaded: u64,
+    pct: f64,
+    speed_bps: f64,
+    eta_secs: Option<f64>,
+    connections: usize,
+    segments: Vec<f32>,
+    mirrors_used: usize,
+    lazy_kills: usize,
+    note: Option<String>,
+}
+
+fn snapshot(task: &Arc<Task>) -> TaskSnapshot {
+    let st = &task.state;
+    let total = st.total.load(Ordering::Relaxed);
+    let downloaded = st.downloaded.load(Ordering::Relaxed);
+    let speed = *st.speed_bps.lock().unwrap();
+    let eta_secs = if speed > 1.0 && total > downloaded {
+        Some((total - downloaded) as f64 / speed)
+    } else {
+        None
+    };
+    TaskSnapshot {
+        id: task.id,
+        name: st.name.lock().unwrap().clone(),
+        kind: match task.kind {
+            Kind::Http => "http",
+            Kind::Video => "video",
+            Kind::Torrent => "torrent",
+        }
+        .to_string(),
+        url: task.url.clone(),
+        dir: task.dir.display().to_string(),
+        path: st
+            .path
+            .lock()
+            .unwrap()
+            .as_ref()
+            .map(|p| p.display().to_string()),
+        state: match *st.status.lock().unwrap() {
+            Status::Running => "running",
+            Status::Paused => "paused",
+            Status::Done => "done",
+            Status::Error => "error",
+        }
+        .to_string(),
+        error: st.error.lock().unwrap().clone(),
+        total,
+        downloaded,
+        pct: st.pct(),
+        speed_bps: speed,
+        eta_secs,
+        connections: st.workers.load(Ordering::Relaxed),
+        segments: st.segments.lock().unwrap().clone(),
+        mirrors_used: st.mirrors_used.load(Ordering::Relaxed),
+        lazy_kills: st.lazy_kills.load(Ordering::Relaxed),
+        note: st.note.lock().unwrap().clone(),
+    }
+}
+
+fn find_task(state: &AppState, id: u64) -> Option<Arc<Task>> {
+    state
+        .manager
+        .tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .find(|t| t.id == id)
+        .cloned()
+}
+
+// ---------------------------------------------------------------------------
+// Task commands
+// ---------------------------------------------------------------------------
+
+#[derive(Deserialize, Default)]
+#[serde(default)]
+struct AddOpts {
+    quality: Option<String>,
+    mirrors: Vec<String>,
+    dir: Option<String>,
+}
+
+/// Add a download. Classification matches the CLI: magnet/.torrent ->
+/// torrent, known video hosts -> yt-dlp, everything else -> HTTP
+/// (ZIP URLs are routed by the frontend through `zip_list`/`zip_get`
+/// for the selective flow, with this command as the whole-file
+/// fallback).
+#[tauri::command]
+fn add_task(state: tauri::State<AppState>, url: String, opts: Option<AddOpts>) -> TaskSnapshot {
+    let opts = opts.unwrap_or_default();
+    let (dir, quality) = {
+        let s = state.settings.lock().unwrap();
+        (
+            opts.dir
+                .map(PathBuf::from)
+                .unwrap_or_else(|| s.download_dir_path()),
+            opts.quality.unwrap_or_else(|| s.quality.clone()),
+        )
+    };
+    let kind = classify(&url);
+    let task = state
+        .manager
+        .add_with_mirrors(&url, kind, dir, &quality, opts.mirrors);
+    snapshot(&task)
+}
+
+#[tauri::command]
+fn pause_task(state: tauri::State<AppState>, id: u64) -> bool {
+    match find_task(&state, id) {
+        Some(t) => {
+            // Same mechanism the egui GUI used: set the pause flag;
+            // the engine winds the download down and the task lands
+            // in Status::Paused (its sidecar keeps it resumable).
+            t.pause.store(true, Ordering::Relaxed);
+            true
+        }
+        None => false,
+    }
+}
+
+#[tauri::command]
+fn resume_task(state: tauri::State<AppState>, id: u64) -> bool {
+    match find_task(&state, id) {
+        Some(t) => {
+            state.manager.resume(&t);
+            true
+        }
+        None => false,
+    }
+}
+
+#[tauri::command]
+fn remove_task(state: tauri::State<AppState>, id: u64) {
+    state.manager.remove(id);
+}
+
+#[tauri::command]
+fn list_tasks(state: tauri::State<AppState>) -> Vec<TaskSnapshot> {
+    state
+        .manager
+        .tasks
+        .lock()
+        .unwrap()
+        .iter()
+        .map(snapshot)
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// ZIP selective download
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct ZipEntryDto {
+    name: String,
+    method: u16,
+    compressed_size: u64,
+    uncompressed_size: u64,
+    is_dir: bool,
+}
+
+#[tauri::command]
+async fn zip_list(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<Vec<ZipEntryDto>, String> {
+    let engine = state.manager.engine();
+    let entries = rdm::zipview::list(&engine, &url)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(entries
+        .iter()
+        .map(|e| ZipEntryDto {
+            name: e.name.clone(),
+            method: e.method,
+            compressed_size: e.compressed_size,
+            uncompressed_size: e.uncompressed_size,
+            is_dir: e.is_dir(),
+        })
+        .collect())
+}
+
+/// Extract one entry of a remote ZIP (range requests only) and
+/// register the result as a completed task, like the egui GUI did.
+#[tauri::command]
+async fn zip_get(
+    state: tauri::State<'_, AppState>,
+    url: String,
+    entry: String,
+    dest_dir: Option<String>,
+) -> Result<String, String> {
+    let engine = state.manager.engine();
+    let dir = dest_dir.map(PathBuf::from).unwrap_or_else(|| {
+        state.settings.lock().unwrap().download_dir_path()
+    });
+    let path = rdm::zipview::extract_by_name(&engine, &url, &entry, &dir)
+        .await
+        .map_err(|e| e.to_string())?;
+    let name = path
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_else(|| entry.clone());
+    state.manager.note_task(name, path.clone(), dir);
+    Ok(path.display().to_string())
+}
+
+// ---------------------------------------------------------------------------
+// Dead-link revival
+// ---------------------------------------------------------------------------
+
+#[derive(Serialize)]
+struct CandidateDto {
+    url: String,
+    source: String,
+    note: String,
+    score: i64,
+}
+
+#[tauri::command]
+async fn revive(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<Vec<CandidateDto>, String> {
+    let engine = state.manager.engine();
+    let name = rdm::engine::filename_from_url(&url);
+    let cands = rdm::revive::revive(&engine, &url, Some(&name), None, None).await;
+    Ok(cands
+        .iter()
+        .map(|c| CandidateDto {
+            url: c.url.clone(),
+            source: c.source.clone(),
+            note: c.note.clone(),
+            score: c.score,
+        })
+        .collect())
+}
+
+/// Start downloading the original URL again, using a revival
+/// candidate as an extra mirror/source.
+#[tauri::command]
+fn start_revived(
+    state: tauri::State<AppState>,
+    url: String,
+    candidate: String,
+) -> TaskSnapshot {
+    let (dir, quality) = {
+        let s = state.settings.lock().unwrap();
+        (s.download_dir_path(), s.quality.clone())
+    };
+    let task =
+        state
+            .manager
+            .add_with_mirrors(&url, Kind::Http, dir, &quality, vec![candidate]);
+    snapshot(&task)
+}
+
+// ---------------------------------------------------------------------------
+// Settings
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn get_settings(state: tauri::State<AppState>) -> Settings {
+    state.settings.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn save_settings(state: tauri::State<AppState>, settings: Settings) -> Result<(), String> {
+    // Push the wired fields into the engine first (same mapping the
+    // egui GUI used), then persist, then swap the in-memory copy.
+    settings.apply(&state.manager);
+    settings
+        .save_to(&state.settings_path)
+        .map_err(|e| e.to_string())?;
+    *state.settings.lock().unwrap() = settings;
+    Ok(())
+}
+
+#[tauri::command]
+fn default_settings() -> Settings {
+    Settings::default()
+}
+
+// ---------------------------------------------------------------------------
+// Misc
+// ---------------------------------------------------------------------------
+
+/// Open a file's folder (or the folder itself) in the OS file
+/// manager — same per-OS behaviour as the egui GUI.
+#[tauri::command]
+fn open_folder(path: String) -> Result<(), String> {
+    let p = PathBuf::from(&path);
+    let dir = if p.is_dir() {
+        p
+    } else {
+        p.parent().map(|x| x.to_path_buf()).unwrap_or_default()
+    };
+    #[cfg(target_os = "windows")]
+    let prog = "explorer";
+    #[cfg(target_os = "macos")]
+    let prog = "open";
+    #[cfg(all(unix, not(target_os = "macos")))]
+    let prog = "xdg-open";
+    std::process::Command::new(prog)
+        .arg(&dir)
+        .spawn()
+        .map_err(|e| e.to_string())?;
+    Ok(())
+}
+
+#[derive(Serialize)]
+struct AppStats {
+    ram_mb: Option<f64>,
+}
+
+#[tauri::command]
+fn app_stats() -> AppStats {
+    AppStats { ram_mb: rss_mb() }
+}
+
+#[cfg(target_os = "linux")]
+fn rss_mb() -> Option<f64> {
+    let text = std::fs::read_to_string("/proc/self/status").ok()?;
+    for line in text.lines() {
+        if let Some(rest) = line.strip_prefix("VmRSS:") {
+            let kb: f64 = rest.trim().trim_end_matches(" kB").trim().parse().ok()?;
+            return Some(kb / 1024.0);
+        }
+    }
+    None
+}
+
+#[cfg(target_os = "windows")]
+fn rss_mb() -> Option<f64> {
+    // K32GetProcessMemoryInfo from kernel32 — no extra dependency,
+    // mirroring diag.rs's extern-"system" style.
+    #[repr(C)]
+    struct ProcessMemoryCounters {
+        cb: u32,
+        page_fault_count: u32,
+        peak_working_set_size: usize,
+        working_set_size: usize,
+        quota_peak_paged_pool_usage: usize,
+        quota_paged_pool_usage: usize,
+        quota_peak_non_paged_pool_usage: usize,
+        quota_non_paged_pool_usage: usize,
+        pagefile_usage: usize,
+        peak_pagefile_usage: usize,
+    }
+    extern "system" {
+        fn GetCurrentProcess() -> *mut std::ffi::c_void;
+        fn K32GetProcessMemoryInfo(
+            process: *mut std::ffi::c_void,
+            counters: *mut ProcessMemoryCounters,
+            cb: u32,
+        ) -> i32;
+    }
+    let mut counters = ProcessMemoryCounters {
+        cb: std::mem::size_of::<ProcessMemoryCounters>() as u32,
+        page_fault_count: 0,
+        peak_working_set_size: 0,
+        working_set_size: 0,
+        quota_peak_paged_pool_usage: 0,
+        quota_paged_pool_usage: 0,
+        quota_peak_non_paged_pool_usage: 0,
+        quota_non_paged_pool_usage: 0,
+        pagefile_usage: 0,
+        peak_pagefile_usage: 0,
+    };
+    let ok = unsafe {
+        K32GetProcessMemoryInfo(GetCurrentProcess(), &mut counters, counters.cb)
+    };
+    if ok != 0 {
+        Some(counters.working_set_size as f64 / 1_048_576.0)
+    } else {
+        None
+    }
+}
+
+#[cfg(not(any(target_os = "linux", target_os = "windows")))]
+fn rss_mb() -> Option<f64> {
+    None
+}
+
+// ---------------------------------------------------------------------------
+
+fn main() {
+    rdm::diag::install_panic_hook();
+    rdm::diag::log("startup: rdm-tauri (Tauri shell)");
+
+    // The Manager drives downloads on its own tokio runtime; keep the
+    // runtime alive for the whole app lifetime (main blocks in
+    // `run()` until the window closes).
+    let rt = tokio::runtime::Runtime::new().expect("tokio runtime");
+    let manager = Manager::new(rt.handle().clone());
+
+    let settings_path = rdm::settings::config_path();
+    let settings = Settings::load_from(&settings_path);
+    settings.apply(&manager);
+    rdm::diag::log(&format!(
+        "settings loaded from {}",
+        settings_path.display()
+    ));
+
+    let state = AppState {
+        manager,
+        settings: Mutex::new(settings),
+        settings_path,
+    };
+
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            add_task,
+            pause_task,
+            resume_task,
+            remove_task,
+            list_tasks,
+            zip_list,
+            zip_get,
+            revive,
+            start_revived,
+            get_settings,
+            save_settings,
+            default_settings,
+            open_folder,
+            app_stats,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running RDM");
+}
