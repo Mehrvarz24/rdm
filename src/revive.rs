@@ -95,7 +95,7 @@ pub async fn revive(
 /// Empty on any failure (offline-safe).
 async fn cdx_captures(engine: &Engine, url_pattern: &str) -> Vec<(String, String)> {
     let resp = engine
-        .client
+        .client()
         .get("https://web.archive.org/cdx/search/cdx")
         .query(&[
             ("url", url_pattern),

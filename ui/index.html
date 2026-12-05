@@ -47,16 +47,17 @@ html,body{margin:0;padding:0;overflow-x:clip}
 body{font-family:"Vazirmatn",system-ui,sans-serif;background:var(--page);color:var(--text);-webkit-font-smoothing:antialiased}
 button,input,select{font-family:inherit;min-height:44px}
 .mono{font-family:"JetBrains Mono",monospace;direction:ltr;unicode-bidi:isolate;display:inline-block;white-space:nowrap;letter-spacing:-.02em;vertical-align:baseline}
-.page{max-width:880px;margin:0 auto;padding:28px 18px 36px}
+.page{max-width:880px;margin:0 auto;padding:28px 18px 120px}
 .ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:inline-block;vertical-align:middle}
 .ic.sm{width:16px;height:16px}
 .ic.lg{width:22px;height:22px}
 html[dir="ltr"] .flip-ltr{transform:scaleX(-1)}
 
 /* HEADER */
-.hero-head{display:flex;align-items:flex-start;justify-content:space-between;gap:16px;padding:6px 4px 0}
-.hero-head h1{margin:0;font-family:"JetBrains Mono",monospace;font-size:clamp(56px,10vw,84px);line-height:.9;font-weight:800;letter-spacing:-.06em;direction:ltr}
-.hero-sub{display:flex;align-items:center;gap:10px;margin-top:12px;padding:0 4px;flex-wrap:wrap}
+.hero-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 4px 0}
+.hero-head h1{margin:0;font-family:"JetBrains Mono",monospace;font-size:clamp(46px,7.5vw,64px);line-height:.95;font-weight:800;letter-spacing:-.06em;direction:ltr}
+.hero-sub{display:flex;align-items:center;gap:10px;margin-top:14px;padding:0 4px;flex-wrap:wrap}
+.hero-sub .swatches{margin-inline-start:auto}
 .hero-sub b{font-size:18px;font-weight:900}
 .hero-sub span{font-size:13px;color:var(--muted);font-weight:600}
 .hero-sub .dot{width:7px;height:7px;border-radius:99px;background:var(--accent);flex:none}
@@ -68,18 +69,26 @@ html[data-theme="dark"] .ic-moon{display:none}
 
 /* ACCENT SWATCHES */
 .swatches{display:inline-flex;gap:8px;align-items:center;background:var(--surface);border:1px solid var(--line);border-radius:999px;padding:7px 10px;flex:none}
+/* foreground that stays readable ON the accent color (item 10):
+   white on the dark accents, near-black green on the light sage/moss */
+:root{--accent-fg:#ffffff}
+html[data-accent="moss"]{--accent-fg:#22301A}
+html[data-accent="sage"]{--accent-fg:#26331F}
+html[data-theme="dark"][data-accent="moss"]{--accent-fg:#1E2A16}
+html[data-theme="dark"][data-accent="sage"]{--accent-fg:#22301C}
 .sw{width:22px;height:22px;min-height:22px;border-radius:99px;border:1px solid rgba(0,0,0,.10);cursor:pointer;padding:0;flex:none}
 html[data-theme="dark"] .sw{border-color:rgba(255,255,255,.18)}
 .sw.active{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--text)}
 
 /* ADD LINK */
-.add-pill{margin-top:26px;background:var(--darkbar);color:#fff;border-radius:999px;padding:8px;display:flex;align-items:center;gap:8px;box-shadow:0 12px 30px rgba(0,0,0,.12);max-width:100%}
+.add-pill{margin-top:20px;background:var(--darkbar);color:#fff;border-radius:999px;padding:8px;display:flex;align-items:center;gap:8px;box-shadow:0 12px 30px rgba(0,0,0,.12);max-width:100%}
 html[data-theme="dark"] .add-pill{border:1px solid var(--line)}
 .add-pill .ic{color:#9a9aa3;margin-inline-start:10px}
 .add-pill input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font-size:14px;padding:10px 4px;direction:ltr;text-align:left}
 .add-pill input::placeholder{color:#9a9aa3;font-family:"Vazirmatn",sans-serif;direction:rtl;text-align:right;font-size:13.5px}
 html[dir="ltr"] .add-pill input::placeholder{direction:ltr;text-align:left}
-.btn-add{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:0 20px;font-weight:900;font-size:14px;cursor:pointer;white-space:nowrap;min-height:46px;display:inline-flex;align-items:center;gap:7px}
+.btn-add{background:var(--accent);color:var(--accent-fg);border:0;border-radius:999px;padding:0 20px;font-weight:900;font-size:14px;cursor:pointer;white-space:nowrap;min-height:46px;display:inline-flex;align-items:center;gap:7px}
+.btn-add .ic{color:var(--accent-fg)}
 .btn-add:hover{background:var(--accent-dark)}
 .detect{display:none;background:#fff;color:#111;border-radius:999px;padding:7px 12px;font-size:11.5px;font-weight:800;white-space:nowrap}
 .detect.show{display:inline-flex}
@@ -130,7 +139,7 @@ html[data-theme="dark"] .bento{border:1px solid var(--line)}
 /* DOWNLOADS — compact cards with subtle depth */
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:18px;position:relative;z-index:2}
 .tab{border:0;background:var(--surface);color:var(--muted);border-radius:999px;padding:8px 15px;font-size:12.5px;font-weight:800;cursor:pointer}
-.tab.active{background:var(--accent);color:#fff}
+.tab.active{background:var(--accent);color:var(--accent-fg)}
 .dl{background:linear-gradient(180deg,var(--dl-top),var(--surface));border:1px solid var(--line);box-shadow:var(--dl-shadow);border-radius:20px;padding:14px 16px;margin-top:10px;position:relative;z-index:2;max-width:100%;cursor:pointer}
 .dl-top{display:flex;gap:12px;align-items:flex-start;min-width:0}
 .ftype{width:40px;height:40px;flex:none;border-radius:12px;background:var(--accent-soft);display:grid;place-items:center;font-family:"JetBrains Mono",monospace;font-size:9px;font-weight:800;color:var(--accent-text);direction:ltr}
@@ -173,7 +182,7 @@ html[dir="ltr"] .dl-name{text-align:left}
 .detail-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;position:relative;z-index:2}
 .act-btn{border:1px solid var(--line);background:var(--surface);color:var(--text);border-radius:999px;padding:10px 18px;font-size:13px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:8px}
 .act-btn .ic{width:17px;height:17px}
-.act-btn.primary{background:var(--accent);border-color:var(--accent);color:#fff}
+.act-btn.primary{background:var(--accent);border-color:var(--accent);color:var(--accent-fg)}
 .act-btn.primary:hover{background:var(--accent-dark)}
 .act-btn.danger{color:var(--accent-text);border-color:var(--accent-mid)}
 .act-btn.paused{border-color:var(--accent-mid);color:var(--accent)}
@@ -200,7 +209,7 @@ html[dir="ltr"] .toggle.on::after{transform:translateX(24px)}
 .zipfile{display:flex;align-items:center;gap:10px;background:var(--surface2);border-radius:16px;padding:10px 12px;font-size:13px;font-weight:700;max-width:100%}
 .zipfile>span:first-child{min-width:0;overflow-wrap:anywhere}
 .zipfile .mono{margin-inline-start:auto;color:var(--muted);font-size:11.5px;flex:none}
-.zipfile .get{background:var(--accent);color:#fff;border:0;border-radius:999px;padding:7px 14px;font-weight:900;font-size:12px;cursor:pointer;min-height:36px;flex:none;display:inline-flex;align-items:center;gap:6px}
+.zipfile .get{background:var(--accent);color:var(--accent-fg);border:0;border-radius:999px;padding:7px 14px;font-weight:900;font-size:12px;cursor:pointer;min-height:36px;flex:none;display:inline-flex;align-items:center;gap:6px}
 .zipfile.done .get{background:var(--accent-soft);color:var(--accent-text)}
 
 /* STATUS */
@@ -213,8 +222,8 @@ html[data-theme="dark"] .status-pill{border:1px solid var(--line)}
 @keyframes pl{0%,100%{opacity:1}50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){.pulse,.segments i.act{animation:none}.bar i{transition:none}}
 
-/* BOTTOM NAV */
-.bottom-nav{position:static;width:fit-content;max-width:calc(100vw - 24px);margin:22px auto 4px;background:var(--darkbar);border-radius:999px;padding:6px;display:flex;gap:4px;box-shadow:0 16px 36px rgba(0,0,0,.22)}
+/* BOTTOM NAV — floating pill (item 9) */
+.bottom-nav{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:55;width:fit-content;max-width:calc(100vw - 24px);margin:0;background:var(--darkbar);border-radius:999px;padding:6px;display:flex;gap:4px;box-shadow:0 16px 36px rgba(0,0,0,.22)}
 html[data-theme="dark"] .bottom-nav{border:1px solid var(--line)}
 .bottom-nav button{border:0;background:transparent;color:#a9a9b3;border-radius:999px;padding:10px 18px;font-size:13.5px;font-weight:800;cursor:pointer;display:inline-flex;align-items:center;gap:8px;min-height:46px;white-space:nowrap}
 .bottom-nav button .ic{width:18px;height:18px}
@@ -228,7 +237,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 .search-pill .ic{color:var(--faint)}
 .set-nav{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px}
 .set-nav button{border:1px solid var(--line);background:var(--surface);border-radius:999px;padding:9px 16px;font-size:13px;font-weight:800;cursor:pointer;color:var(--muted)}
-.set-nav button.active{background:var(--accent);color:#fff;border-color:var(--accent)}
+.set-nav button.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 .set-sec{display:none;margin-top:16px}
 .set-sec.active{display:block}
 .set-sec .bento{padding-top:22px}
@@ -254,8 +263,20 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 .set-foot{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:16px}
 .set-foot .ver{margin-inline-start:auto;font-size:11.5px;color:var(--faint);font-weight:700}
 
-/* TOAST */
-.toast{position:fixed;bottom:26px;inset-inline:0;margin:0 auto;width:fit-content;max-width:calc(100vw - 32px);background:var(--darkbar);color:#fff;border-radius:999px;padding:11px 20px;font-size:13px;font-weight:800;display:none;align-items:center;gap:8px;box-shadow:0 14px 34px rgba(0,0,0,.28);z-index:60;text-align:center}
+/* COLLAPSIBLE GROUPS + ZIP CHILDREN (item 12) */
+.group-head{display:flex;align-items:center;gap:8px;width:100%;margin-top:16px;background:none;border:0;color:var(--muted);font-size:13.5px;font-weight:900;cursor:pointer;padding:6px 4px;text-align:start;min-height:36px}
+.group-head .ic{width:16px;height:16px;transition:transform .2s}
+.group-head.closed .ic{transform:rotate(-90deg)}
+.group-head .cnt{font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--faint)}
+.dl.child{margin-inline-start:30px}
+.dl.child::before{content:"";position:absolute;inset-inline-start:-18px;top:50%;width:12px;height:2px;background:var(--line)}
+/* PROMPT CARDS (clipboard offer item 5, ZIP choice item 11) */
+.prompt-card{margin-top:12px;background:var(--surface);border:1px solid var(--accent-mid);border-radius:20px;padding:14px 16px;display:flex;align-items:center;gap:10px;flex-wrap:wrap;box-shadow:var(--shadow)}
+.prompt-card .q{font-size:13.5px;font-weight:900}
+.prompt-card .lnk{flex:1 1 200px;min-width:0;font-size:12px;color:var(--muted);overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.prompt-card .acts{display:flex;gap:8px;flex:none;margin-inline-start:auto}
+.search-pill input{flex:1;background:transparent;border:0;outline:0;color:var(--text);font-size:13.5px;font-weight:600;min-height:24px}
+.toast{position:fixed;bottom:92px;inset-inline:0;margin:0 auto;width:fit-content;max-width:calc(100vw - 32px);background:var(--darkbar);color:#fff;border-radius:999px;padding:11px 20px;font-size:13px;font-weight:800;display:none;align-items:center;gap:8px;box-shadow:0 14px 34px rgba(0,0,0,.28);z-index:60;text-align:center}
 .toast.show{display:inline-flex}
 .toast .ic{width:16px;height:16px;color:var(--accent-on-dark)}
 
@@ -338,8 +359,24 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
     </div>
     <div class="quick-row">
       <button class="pill-btn" id="clipBtn" type="button"><svg class="ic"><use href="#i-clipboard"/></svg><span id="clipBtnLabel" data-i18n="fromClip">از کلیپ‌بورد</span></button>
-      <button class="pill-btn" id="scheduleBtn" type="button"><svg class="ic"><use href="#i-clock"/></svg><span data-i18n="schedule">زمان‌بندی</span></button>
       <button class="pill-btn" id="settingsBtn" type="button"><svg class="ic"><use href="#i-gear"/></svg><span data-i18n="settings">تنظیمات</span></button>
+    </div>
+    <div class="prompt-card" id="clipPrompt" hidden>
+      <span class="q" data-i18n="clipQ">این لینک رو دانلود کنیم؟</span>
+      <span class="lnk mono" id="clipPromptLink"></span>
+      <span class="acts">
+        <button class="btn-add" type="button" id="clipYes" style="min-height:40px"><svg class="ic sm"><use href="#i-download"/></svg><span data-i18n="download">دانلود</span></button>
+        <button class="pill-btn" type="button" id="clipNo"><span data-i18n="dismiss">رد کردن</span></button>
+      </span>
+    </div>
+    <div class="prompt-card" id="zipChoice" hidden>
+      <span class="q" data-i18n="zipQ">این فایل زیپ است — چطور دانلود شود؟</span>
+      <span class="lnk mono" id="zipChoiceLink"></span>
+      <span class="acts">
+        <button class="btn-add" type="button" id="zipWholeBtn" style="min-height:40px"><span data-i18n="zipWhole">دانلود کامل زیپ</span></button>
+        <button class="pill-btn" type="button" id="zipPickBtn"><span data-i18n="zipPick">انتخاب فایل‌ها</span></button>
+        <button class="icon-btn" type="button" id="zipChoiceX" aria-label="بستن"><svg class="ic"><use href="#i-x"/></svg></button>
+      </span>
     </div>
 
     <div class="stack">
@@ -351,8 +388,8 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
         <div class="speed-row">
           <div class="big-speed"><span class="num" id="bigSpeed">22.1</span><span class="unit">MB/S</span></div>
           <div class="speed-stats">
-            <div class="sstat"><span data-i18n="peakToday">رکورد امروز</span><b>31.2 MB/s</b></div>
-            <div class="sstat"><span data-i18n="volToday">حجم امروز</span><b>8.4 GB</b></div>
+            <div class="sstat"><span data-i18n="peakToday">رکورد این نشست</span><b>31.2 MB/s</b></div>
+            <div class="sstat"><span data-i18n="volToday">حجم این نشست</span><b>8.4 GB</b></div>
             <div class="sstat"><span data-i18n="ramUse">مصرف رم</span><b>8.7 MB</b></div>
           </div>
         </div>
@@ -422,6 +459,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
       </div>
       <div class="drow"><span class="lbl" data-i18n="dFolder">پوشه‌ی ذخیره</span><span class="val mono" id="dFolder">—</span><button class="mini-btn" type="button" id="dOpenFolder"><svg class="ic sm"><use href="#i-folder"/></svg><span data-i18n="openFolder">باز کردن پوشه</span></button></div>
       <div class="drow"><span class="lbl" data-i18n="dLink">لینک</span><span class="val mono" id="dUrl">—</span><button class="mini-btn" type="button" id="dCopy"><svg class="ic sm"><use href="#i-copy"/></svg><span data-i18n="copyLink">کپی لینک</span></button></div>
+      <div class="drow" id="dHashRow" hidden><span class="lbl">SHA-256</span><span class="val mono" id="dHash">—</span></div>
       <div class="detail-actions">
         <button class="act-btn primary" type="button" id="dPause"><svg class="ic" id="dPauseIc"><use href="#i-pause" id="dPauseUse"/></svg><span id="dPauseLbl">توقف</span></button>
         <button class="act-btn" type="button" id="dVerify"><svg class="ic"><use href="#i-shield"/></svg><span data-i18n="verify">بررسی سلامت فایل</span></button>
@@ -434,11 +472,10 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
   <!-- SETTINGS VIEW -->
   <div id="settingsView" hidden>
     <div class="set-head"><button class="pill-btn" type="button" id="backBtn"><svg class="ic flip-ltr"><use href="#i-back"/></svg><span data-i18n="downloads">دانلودها</span></button><h2 data-i18n="settings">تنظیمات</h2></div>
-    <div class="search-pill"><svg class="ic"><use href="#i-search"/></svg><span data-i18n="searchPh">جستجو در تنظیمات…</span></div>
+    <div class="search-pill"><svg class="ic"><use href="#i-search"/></svg><input id="setSearch" type="text" data-i18n-ph="searchPh" placeholder="جستجو در تنظیمات…"/></div>
     <nav class="set-nav" aria-label="بخش‌های تنظیمات">
       <button type="button" class="active" data-sec="general" data-i18n="secDownload">دانلود</button>
       <button type="button" data-sec="speed" data-i18n="secSpeed">سرعت و اتصال</button>
-      <button type="button" data-sec="schedule" data-i18n="secSchedule">زمان‌بندی</button>
       <button type="button" data-sec="media" data-i18n="secMedia">ویدیو و تورنت</button>
       <button type="button" data-sec="features" data-i18n="secFeatures">قابلیت‌ها</button>
       <button type="button" data-sec="system" data-i18n="secSystem">سیستم</button>
@@ -446,59 +483,47 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 
     <section class="set-sec active" data-sec="general"><div class="bento"><div class="bento-num">01</div><h2 data-i18n="secDownload">دانلود</h2><div class="sub" data-i18n="subGeneral">پوشه و رفتار پایه</div>
       <div class="srow"><label for="setFolder" data-i18n="dlFolder">پوشه‌ی دانلود</label><input class="ltr path" id="setFolder" type="text" value="D:\Downloads"/><button class="mini-btn" type="button" id="pickFolderBtn"><svg class="ic sm"><use href="#i-folder"/></svg><span data-i18n="pickFolder">انتخاب پوشه…</span></button></div>
-      <div class="srow"><label for="setConn" data-i18n="connPerFile">اتصال هم‌زمان برای هر فایل</label><select id="setConn"><option>8</option><option selected>16</option><option>24</option><option>32</option></select></div>
-      <div class="srow"><label for="setChunk" data-i18n="chunkSize">اندازه‌ی تیکه‌ها</label><select id="setChunk"><option selected data-i18n="optAuto">خودکار (تطبیقی)</option><option>512 KB</option><option>1 MB</option><option>4 MB</option></select></div>
-      <div class="srow"><label for="setRetry" data-i18n="autoRetry">تلاش مجدد خودکار</label><select id="setRetry"><option data-i18n="optNone">بدون تلاش مجدد</option><option data-i18n="opt3">۳ بار</option><option selected data-i18n="opt5">۵ بار</option><option data-i18n="optInf">نامحدود</option></select></div>
-      <div class="srow"><span class="slabel" data-i18n="autoResume">ادامه‌ی خودکار بعد از روشن شدن</span><button class="toggle on" type="button" data-toggle aria-label="ادامه خودکار"></button></div>
+      <div class="srow"><label for="setConn" data-i18n="connPerFile">اتصال هم‌زمان برای هر فایل</label><select id="setConn"><option value="0" data-i18n="optAuto">خودکار (تطبیقی)</option><option value="8">8</option><option value="16">16</option><option value="24">24</option><option value="32">32</option></select></div>
+      <div class="srow"><label for="setChunk" data-i18n="chunkSize">اندازه‌ی تیکه‌ها</label><select id="setChunk"><option value="0" data-i18n="optAuto">خودکار (تطبیقی)</option><option value="512">512 KB</option><option value="1024">1 MB</option><option value="4096">4 MB</option></select></div>
+      <div class="srow"><label for="setRetry" data-i18n="autoRetry">تلاش مجدد خودکار</label><select id="setRetry"><option value="3" data-i18n="opt3">۳ بار</option><option value="5" data-i18n="opt5">۵ بار</option><option value="10" data-i18n="opt10">۱۰ بار</option><option value="20" data-i18n="opt20">۲۰ بار</option></select></div>
+      <div class="srow"><span class="slabel" data-i18n="autoResume">ادامه‌ی خودکار بعد از روشن شدن</span><button class="toggle on" type="button" data-toggle data-set="auto_resume" aria-label="ادامه خودکار"></button></div>
       <div class="srow"><span class="slabel mix"><span data-i18n="dupCheck">بررسی فایل تکراری با هش</span><span class="mono">(SHA-256)</span></span><button class="toggle on" type="button" data-toggle data-set="dedupe" aria-label="بررسی تکراری"></button></div>
       <div class="srow"><span class="slabel" data-i18n="autoSort">دسته‌بندی خودکار فایل‌ها</span><button class="toggle on" type="button" data-toggle data-set="categorize" aria-label="دسته‌بندی خودکار"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="autoRename">تغییرنام خودکار فایل‌های هم‌نام</span><button class="toggle on" type="button" data-toggle aria-label="تغییرنام خودکار"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="verifyAfter">تأیید سلامت فایل بعد از دانلود</span><button class="toggle on" type="button" data-toggle aria-label="تأیید سلامت"></button></div>
+      <div class="srow"><span class="slabel" data-i18n="autoRename">تغییرنام خودکار فایل‌های هم‌نام</span><button class="toggle" type="button" data-toggle data-set="auto_rename" aria-label="تغییرنام خودکار"></button></div>
     </div></section>
 
     <section class="set-sec" data-sec="speed"><div class="bento"><div class="bento-num">02</div><h2 data-i18n="secSpeed">سرعت و اتصال</h2><div class="sub" data-i18n="subSpeed">سقف سرعت، پروکسی و آینه‌ها</div>
       <div class="srow"><label for="setCap" data-i18n="speedCap">سقف سرعت دانلود</label><input class="num" id="setCap" type="number" value="0" min="0"/><span class="unit"><span class="mono">KB/s</span> — <span data-i18n="zeroInf">صفر یعنی نامحدود</span></span></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b data-i18n="multiSrc">دانلود چندمنبعی</b><span class="feat-desc"><span class="mono">3</span><span data-i18n="wSources">منبع هم‌زمان</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="چندمنبعی"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-bolt"/></svg></span><div class="feat-info"><b><span class="mono">HTTP/3 (QUIC)</span></b><span class="feat-desc"><span data-i18n="stQuicOn">پروتکل QUIC فعال و در حال استفاده</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="http3" aria-label="HTTP/3"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="lazyKiller">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="wToday">امروز</span><span class="mono">17</span><span data-i18n="wSlowConn">اتصال کند</span><span data-i18n="wReplaced">جایگزین شد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b data-i18n="multiSrc">دانلود چندمنبعی</b><span class="feat-desc"><span data-i18n="multiSrcDesc">یک فایل از چند منبع هم‌زمان</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="چندمنبعی"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="lazyKiller">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="lazyDesc">اتصال کند یا گیرکرده خودکار جایگزین می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال"></button></div></div>
       <div class="srow"><label for="setLazy" data-i18n="lazyThresh">آستانه‌ی کشتن اتصال</label><select id="setLazy"><option value="10" data-i18n="lazy10">کندتر از ۱۰٪ میانگین</option><option value="25" selected data-i18n="lazy25">کندتر از ۲۵٪ میانگین</option><option value="50" data-i18n="lazy50">کندتر از ۵۰٪ میانگین</option></select></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="revive">احیای خودکار لینک مرده</b><span class="feat-desc"><span data-i18n="wThisWeek">این هفته</span><span class="mono">3</span><span data-i18n="wLinksRevived">لینک احیا شد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-bolt"/></svg></span><div class="feat-info"><b data-i18n="autopilot">خلبان خودکار پهنای باند</b><span class="feat-desc"><span data-i18n="wFullSpeed">فول‌اسپید</span><span>·</span><span data-i18n="wGameCap">سقف موقع بازی</span><span class="mono">20%</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="autopilot" aria-label="خلبان خودکار"></button></div></div>
-      <div class="srow"><label for="setGameCap" data-i18n="gameCap">سقف هنگام بازی / کلاس آنلاین</label><select id="setGameCap"><option value="10" data-i18n="cap10">۱۰٪ سرعت خط</option><option value="20" selected data-i18n="cap20">۲۰٪ سرعت خط</option><option value="50" data-i18n="cap50">۵۰٪ سرعت خط</option><option value="0" data-i18n="capStop">توقف کامل</option></select></div>
-      <div class="srow"><label for="setProxy" data-i18n="proxy">پروکسی</label><select id="setProxy"><option selected data-i18n="proxyNone">بدون پروکسی</option><option data-i18n="proxySys">پروکسی سیستم</option><option>SOCKS5 دستی</option><option>HTTP دستی</option></select></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="revive">احیای خودکار لینک مرده</b><span class="feat-desc"><span data-i18n="reviveDesc">با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک"></button></div></div>
+      <div class="srow"><label for="setProxy" data-i18n="proxy">پروکسی</label><select id="setProxy"><option value="system" data-i18n="proxySys">پروکسی سیستم</option><option value="none" data-i18n="proxyNone">بدون پروکسی</option><option value="socks5">SOCKS5 دستی</option><option value="http">HTTP دستی</option></select></div>
+      <div class="srow"><label for="setProxyAddr" data-i18n="proxyAddr">آدرس پروکسی دستی</label><input class="ltr path" id="setProxyAddr" type="text" placeholder="127.0.0.1:1080"/></div>
+      <div class="srow"><label for="setProxyBypass" data-i18n="proxyBypass">بدون پروکسی برای</label><input class="ltr path" id="setProxyBypass" type="text" placeholder="localhost,127.0.0.1"/></div>
     </div></section>
 
-    <section class="set-sec" data-sec="schedule"><div class="bento"><div class="bento-num">03</div><h2 data-i18n="secSchedule">زمان‌بندی</h2><div class="sub" data-i18n="subSchedule">دانلود فقط در بازه‌ی مشخص</div>
-      <div class="srow"><span class="slabel" data-i18n="schedOn">زمان‌بندی فعال</span><button class="toggle on" type="button" data-toggle data-set="schedule_enabled" aria-label="زمان‌بندی فعال"></button></div>
-      <div class="srow time-row"><label for="setFrom" data-i18n="from">شروع</label><input class="ltr" id="setFrom" type="time" value="02:00"/><label for="setTo" data-i18n="to">پایان</label><input class="ltr" id="setTo" type="time" value="06:00"/></div>
-      <div class="srow"><span class="slabel" data-i18n="weekdays">روزهای هفته</span><div class="day-chips"><button class="day active" type="button" data-i18n="dSat">شنبه</button><button class="day active" type="button" data-i18n="dSun">۱شنبه</button><button class="day active" type="button" data-i18n="dMon">۲شنبه</button><button class="day active" type="button" data-i18n="dTue">۳شنبه</button><button class="day active" type="button" data-i18n="dWed">۴شنبه</button><button class="day active" type="button" data-i18n="dThu">۵شنبه</button><button class="day" type="button" data-i18n="dFri">جمعه</button></div></div>
-      <div class="srow"><span class="slabel" data-i18n="shutdownAfter">خاموش کردن کامپیوتر بعد از اتمام صف</span><button class="toggle" type="button" data-toggle aria-label="خاموش کردن"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="pauseOutside">توقف خارج از بازه‌ی زمانی</span><button class="toggle on" type="button" data-toggle aria-label="توقف خارج از بازه"></button></div>
-    </div></section>
-
-    <section class="set-sec" data-sec="media"><div class="bento"><div class="bento-num">04</div><h2 data-i18n="secMedia">ویدیو و تورنت</h2><div class="sub">yt-dlp · تورنت</div>
+    <section class="set-sec" data-sec="media"><div class="bento"><div class="bento-num">03</div><h2 data-i18n="secMedia">ویدیو و تورنت</h2><div class="sub">yt-dlp · تورنت</div>
       <div class="srow"><label for="setQuality" data-i18n="vidQuality">کیفیت پیش‌فرض ویدیو</label><select id="setQuality"><option value="best" data-i18n="qBest">بهترین کیفیت</option><option value="1080" selected>1080p</option><option value="720">720p</option><option value="480">480p</option><option value="audio" data-i18n="qAudio">فقط صدا (MP3)</option></select></div>
-      <div class="srow"><label for="setFormat" data-i18n="outFormat">فرمت خروجی</label><select id="setFormat"><option selected>MP4</option><option>MKV</option><option>WebM</option></select></div>
-      <div class="srow"><span class="slabel" data-i18n="subWith">دانلود زیرنویس همراه ویدیو</span><button class="toggle on" type="button" data-toggle aria-label="زیرنویس"></button></div>
-      <div class="srow"><label for="setSubLang" data-i18n="subLang">زبان زیرنویس</label><select id="setSubLang"><option selected data-i18n="langFa">فارسی</option><option data-i18n="langEn">انگلیسی</option><option data-i18n="langFaEn">فارسی + انگلیسی</option><option data-i18n="langAll">همه‌ی زبان‌ها</option></select></div>
-      <div class="srow"><span class="slabel" data-i18n="embedSub">چسباندن زیرنویس داخل فایل</span><button class="toggle" type="button" data-toggle aria-label="چسباندن زیرنویس"></button></div>
+      <div class="srow"><span class="slabel" data-i18n="subWith">دانلود زیرنویس همراه ویدیو</span><button class="toggle" type="button" data-toggle data-set="video_subtitles" aria-label="زیرنویس"></button></div>
+      <div class="srow"><label for="setSubLang" data-i18n="subLang">زبان زیرنویس</label><select id="setSubLang"><option value="fa" selected data-i18n="langFa">فارسی</option><option value="en" data-i18n="langEn">انگلیسی</option><option value="all" data-i18n="langAll">همه‌ی زبان‌ها</option></select></div>
+      <div class="srow"><span class="slabel" data-i18n="embedSub">چسباندن زیرنویس داخل فایل</span><button class="toggle" type="button" data-toggle data-set="video_embed_subs" aria-label="چسباندن زیرنویس"></button></div>
       <div class="srow"><label for="setPort" data-i18n="torPort">پورت ورودی تورنت</label><input class="num" id="setPort" type="number" value="6881"/></div>
       <div class="srow"><label for="setUpCap" data-i18n="upCap">سقف سرعت آپلود</label><input class="num" id="setUpCap" type="number" value="512"/><span class="unit"><span class="mono">KB/s</span></span></div>
-      <div class="srow"><span class="slabel" data-i18n="seedAfter">سید کردن بعد از اتمام</span><button class="toggle" type="button" data-toggle aria-label="سید کردن"></button></div>
-      <div class="srow"><label class="mix" for="setDht"><span data-i18n="dhtNet">شبکه‌ی</span><span class="mono">DHT</span></label><select id="setDht"><option selected data-i18n="onW">روشن</option><option data-i18n="offW">خاموش</option></select></div>
+      <div class="srow"><span class="slabel" data-i18n="seedAfter">سید کردن بعد از اتمام</span><button class="toggle" type="button" data-toggle data-set="seed_after" aria-label="سید کردن"></button></div>
+      <div class="srow"><label class="mix" for="setDht"><span data-i18n="dhtNet">شبکه‌ی</span><span class="mono">DHT</span></label><select id="setDht"><option value="true" selected data-i18n="onW">روشن</option><option value="false" data-i18n="offW">خاموش</option></select></div>
     </div></section>
 
-    <section class="set-sec" data-sec="features"><div class="bento"><div class="bento-num">05</div><h2 data-i18n="secFeatures">قابلیت‌ها</h2><div class="sub">Bento · Mono</div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="fLazy">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="wToday">امروز</span><span class="mono">17</span><span data-i18n="wSlowConn">اتصال کند</span><span data-i18n="wReplaced">جایگزین شد</span><span>·</span><span class="mono">6 min</span><span data-i18n="wSaved">نجات</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال‌های تنبل"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b><span data-i18n="fMulti">دانلود چندمنبعی</span> + <span class="mono">HTTP/3</span></b><span class="feat-desc"><span class="mono">3</span><span data-i18n="wSources">منبع هم‌زمان</span><span>·</span><span class="mono">QUIC</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="دانلود چندمنبعی"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-archive"/></svg></span><div class="feat-info"><b data-i18n="fZip">دانلود انتخابی از داخل ZIP</b><span class="feat-desc"><span data-i18n="wOnlyNeeded">فقط فایل لازم، نه کل</span><span class="mono">2.4 GB</span></span></div><div class="zip-list"><div class="zipfile"><span data-i18n="zipBio">زیست‌شناسی-۲.pdf</span><span class="mono">38 MB</span><button class="get" type="button" data-get>فقط این</button></div><div class="zipfile"><span data-i18n="zipChem">شیمی-۲.pdf</span><span class="mono">41 MB</span><button class="get" type="button" data-get>فقط این</button></div></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="fRevive">احیای لینک مرده</b><span class="feat-desc"><span data-i18n="wThisWeek">این هفته</span><span class="mono">3</span><span data-i18n="wLinksRevived">لینک احیا شد</span><span>·</span><span data-i18n="wHash">هش</span><span class="mono">100%</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک مرده"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono">64 MB</span><span>·</span><span data-i18n="wWrittenToday">نوشتن امروز</span><span class="mono">8.4 GB</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-bolt"/></svg></span><div class="feat-info"><b data-i18n="fPilot">خلبان خودکار پهنای باند</b><span class="feat-desc"><span data-i18n="wFullSpeed">فول‌اسپید</span><span>·</span><span data-i18n="wGameCap">سقف موقع بازی</span><span class="mono">20%</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="autopilot" aria-label="خلبان خودکار"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-copy"/></svg></span><div class="feat-info"><b data-i18n="fDup">تشخیص فایل تکراری</b><span class="feat-desc"><span class="mono">2</span><span data-i18n="wDups">تکراری</span><span>·</span><span class="mono">1.1 GB</span><span data-i18n="wSaved">نجات</span><span>·</span><span class="mono">SHA-256</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="dedupe" aria-label="تشخیص تکراری"></button></div></div>
+    <section class="set-sec" data-sec="features"><div class="bento"><div class="bento-num">04</div><h2 data-i18n="secFeatures">قابلیت‌ها</h2><div class="sub">Bento · Mono</div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="fLazy">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="lazyDesc">اتصال کند یا گیرکرده خودکار جایگزین می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال‌های تنبل"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b data-i18n="fMulti">دانلود چندمنبعی</b><span class="feat-desc"><span data-i18n="multiSrcDesc">یک فایل از چند منبع هم‌زمان</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="دانلود چندمنبعی"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-archive"/></svg></span><div class="feat-info"><b data-i18n="fZip">دانلود انتخابی از داخل ZIP</b><span class="feat-desc"><span data-i18n="wOnlyNeeded">فقط فایل لازم، نه کل</span></span></div><div class="zip-list"><div class="zipfile"><span data-i18n="zipBio">زیست‌شناسی-۲.pdf</span><span class="mono">38 MB</span><button class="get" type="button" data-get>فقط این</button></div><div class="zipfile"><span data-i18n="zipChem">شیمی-۲.pdf</span><span class="mono">41 MB</span><button class="get" type="button" data-get>فقط این</button></div></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="fRevive">احیای لینک مرده</b><span class="feat-desc"><span data-i18n="reviveDesc">با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک مرده"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono ssd-buf-val">4 MB</span><span>·</span><span data-i18n="ssdDesc">نوشتن دسته‌ای برای عمر بیشتر دیسک</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-copy"/></svg></span><div class="feat-info"><b data-i18n="fDup">تشخیص فایل تکراری</b><span class="feat-desc"><span class="mono">SHA-256</span><span>·</span><span data-i18n="dupDesc">فایل کامل‌شده با هش مقایسه می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="dedupe" aria-label="تشخیص تکراری"></button></div></div>
     </div></section>
 
-    <section class="set-sec" data-sec="system"><div class="bento"><div class="bento-num">06</div><h2 data-i18n="secSystem">سیستم</h2><div class="sub" data-i18n="subSystem">SSD، اعلان و اجرا</div>
+    <section class="set-sec" data-sec="system"><div class="bento"><div class="bento-num">05</div><h2 data-i18n="secSystem">سیستم</h2><div class="sub" data-i18n="subSystem">SSD، اعلان و اجرا</div>
       <div class="srow"><span class="slabel" data-i18n="accentLbl">رنگ لهجه</span><span class="swatches" role="group" aria-label="Accent color">
         <button class="sw active" type="button" data-accent-btn="red" style="background:#CC3333" aria-label="قرمز ایرانی"></button>
         <button class="sw" type="button" data-accent-btn="sea" style="background:#006994" aria-label="آبی دریا"></button>
@@ -507,13 +532,11 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
         <button class="sw" type="button" data-accent-btn="sage" style="background:#9CAF88" aria-label="سبز مریم‌گلی"></button>
         <button class="sw" type="button" data-accent-btn="leaf" style="background:#4F7942" aria-label="سبز برگ"></button>
       </span><span class="unit" id="accentName">قرمز ایرانی</span></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono">64 MB</span><span>·</span><span data-i18n="wWrittenToday">نوشتن امروز</span><span class="mono">8.4 GB</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
-      <div class="srow"><label for="setBuffer" data-i18n="bufSize">حجم بافر نوشتن</label><select id="setBuffer"><option value="16">16 MB</option><option value="64" selected>64 MB</option><option value="128">128 MB</option><option value="256">256 MB</option></select></div>
-      <div class="srow"><span class="slabel" data-i18n="batterySaver">حالت کم‌مصرف روی باتری</span><button class="toggle on" type="button" data-toggle aria-label="کم‌مصرف"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="clipMonitor">مانیتور کلیپ‌بورد</span><button class="toggle on" type="button" data-toggle aria-label="کلیپ‌بورد"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="runStartup">اجرا هنگام روشن شدن ویندوز</span><button class="toggle" type="button" data-toggle aria-label="اجرا با ویندوز"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="notifyDone">اعلان پایان دانلود</span><button class="toggle on" type="button" data-toggle aria-label="اعلان"></button></div>
-      <div class="srow"><span class="slabel" data-i18n="soundDone">صدای پایان دانلود</span><button class="toggle" type="button" data-toggle aria-label="صدا"></button></div>
+      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono ssd-buf-val">4 MB</span><span>·</span><span data-i18n="ssdDesc">نوشتن دسته‌ای برای عمر بیشتر دیسک</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
+      <div class="srow"><label for="setBuffer" data-i18n="bufSize">حجم بافر نوشتن</label><select id="setBuffer"><option value="1">1 MB</option><option value="4" selected>4 MB</option><option value="16">16 MB</option><option value="64">64 MB</option></select></div>
+      <div class="srow"><span class="slabel" data-i18n="clipMonitor">مانیتور کلیپ‌بورد</span><button class="toggle" type="button" data-toggle data-set="clipboard_watch" aria-label="کلیپ‌بورد"></button></div>
+      <div class="srow"><span class="slabel" data-i18n="notifyDone">اعلان پایان دانلود</span><button class="toggle on" type="button" data-toggle data-set="notify_done" aria-label="اعلان"></button></div>
+      <div class="srow"><span class="slabel" data-i18n="soundDone">صدای پایان دانلود</span><button class="toggle" type="button" data-toggle data-set="sound_done" aria-label="صدا"></button></div>
       <div class="srow"><label for="setLang" data-i18n="appLang">زبان برنامه</label><select id="setLang"><option value="fa" selected>فارسی</option><option value="en">English</option></select></div>
     </div></section>
 
@@ -532,8 +555,8 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 "use strict";
 var html=document.documentElement;
 var LANG='fa';
-var FA={of:'از',speed:'سرعت',left:'مونده',conns:'اتصال‌ها',avg:'میانگین',pieces:'قطعه',pDone:'کامل',pActive:'در حال دانلود',pQueue:'در صف',onW:'روشن',offW:'خاموش',onlyThis:'فقط این',queued:'تو صف دانلود',pauseW:'توقف',resume:'ادامه',downloading:'در حال دانلود',pausedW:'متوقف',completed:'کامل‌شده',added:'دانلود اضافه شد',deleted:'دانلود حذف شد',copied:'لینک کپی شد',folderOpened:'پوشه‌ی دانلود باز شد',verifying:'در حال بررسی فایل…',verified:'سلامت فایل تأیید شد',resetDone:'تنظیمات بازنشانی شد',exported:'فایل تنظیمات دانلود شد',clipEmpty:'لینکی تو کلیپ‌بورد نیست',clipLoaded:'لینک از کلیپ‌بورد خوانده شد',folderPicked:'پوشه انتخاب شد',errW:'خطا',zipLoaded:'فهرست فایل‌های زیپ بارگذاری شد',zipWhole:'دانلود کل فایل',reviveTitle:'منبع‌های جایگزین',reviveNone:'منبع جایگزینی پیدا نشد',reviveUse:'دانلود از این',revivedStarted:'دانلود از منبع جایگزین شروع شد'};
-var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',schedule:'Schedule',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:"Today's peak",volToday:'Downloaded today',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secSchedule:'Schedule',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',optNone:'No retry',opt3:'3 times',opt5:'5 times',optInf:'Unlimited',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',verifyAfter:'Verify file after download',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',stQuicOn:'QUIC protocol active and in use',lazyKiller:'Slow-connection killer',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',autopilot:'Bandwidth autopilot',gameCap:'Cap during gaming / online class',cap10:'10% of line speed',cap20:'20% of line speed',cap50:'50% of line speed',capStop:'Full stop',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',subSchedule:'Download only in a set window',schedOn:'Schedule enabled',from:'Start',to:'End',weekdays:'Weekdays',dSat:'Sat',dSun:'Sun',dMon:'Mon',dTue:'Tue',dWed:'Wed',dThu:'Thu',dFri:'Fri',shutdownAfter:'Shut down PC when queue finishes',pauseOutside:'Pause outside the window',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',outFormat:'Output format',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langFaEn:'Persian + English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',wToday:'Today',wSlowConn:'slow connections',wReplaced:'replaced',wSaved:'saved',fMulti:'Multi-source download',wSources:'sources at once',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipBio:'Biology-2.pdf',zipChem:'Chemistry-2.pdf',fRevive:'Dead-link revival',wThisWeek:'This week',wLinksRevived:'links revived',wHash:'hash',fSsd:'SSD guard',wBuffer:'Buffer',wWrittenToday:'written today',fPilot:'Bandwidth autopilot',wFullSpeed:'Full speed',wGameCap:'cap while gaming',fDup:'Duplicate file detection',wDups:'duplicates',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',batterySaver:'Battery saver mode',clipMonitor:'Clipboard monitor',runStartup:'Run at Windows startup',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole file',reviveTitle:'Alternative sources',reviveNone:'No alternative sources found',reviveUse:'Use this source',revivedStarted:'Started from the alternative source'};
+var FA={of:'از',speed:'سرعت',left:'مونده',conns:'اتصال‌ها',avg:'میانگین',pieces:'قطعه',pDone:'کامل',pActive:'در حال دانلود',pQueue:'در صف',onW:'روشن',offW:'خاموش',onlyThis:'فقط این',queued:'تو صف دانلود',pauseW:'توقف',resume:'ادامه',downloading:'در حال دانلود',pausedW:'متوقف',completed:'کامل‌شده',added:'دانلود اضافه شد',deleted:'دانلود حذف شد',copied:'لینک کپی شد',folderOpened:'پوشه‌ی دانلود باز شد',verifying:'در حال بررسی فایل…',verified:'سلامت فایل تأیید شد',resetDone:'تنظیمات بازنشانی شد',exported:'فایل تنظیمات دانلود شد',clipEmpty:'لینکی تو کلیپ‌بورد نیست',clipLoaded:'لینک از کلیپ‌بورد خوانده شد',folderPicked:'پوشه انتخاب شد',errW:'خطا',zipLoaded:'فهرست فایل‌های زیپ بارگذاری شد',zipWhole:'دانلود کامل زیپ',reviveTitle:'منبع‌های جایگزین',reviveNone:'منبع جایگزینی پیدا نشد',reviveUse:'دانلود از این',revivedStarted:'دانلود از منبع جایگزین شروع شد',clipQ:'این لینک رو دانلود کنیم؟',dismiss:'رد کردن',zipQ:'این فایل زیپ است — چطور دانلود شود؟',zipPick:'انتخاب فایل‌ها',opt10:'۱۰ بار',opt20:'۲۰ بار',multiSrcDesc:'یک فایل از چند منبع هم‌زمان',lazyDesc:'اتصال کند یا گیرکرده خودکار جایگزین می‌شود',reviveDesc:'با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد',ssdDesc:'نوشتن دسته‌ای برای عمر بیشتر دیسک',dupDesc:'فایل کامل‌شده با هش مقایسه می‌شود',proxyAddr:'آدرس پروکسی دستی',proxyBypass:'بدون پروکسی برای',clearW:'پاک کردن',doneNotif:'دانلود کامل شد'};
+var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:'Session peak',volToday:'Session volume',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',opt10:'10 times',opt20:'20 times',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',multiSrcDesc:'One file from several sources at once',lazyKiller:'Slow-connection killer',lazyDesc:'A slow or stuck connection is replaced automatically',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',reviveDesc:'On failure, looks for a replacement copy',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',proxyAddr:'Manual proxy address',proxyBypass:'No proxy for',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',fMulti:'Multi-source download',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipBio:'Biology-2.pdf',zipChem:'Chemistry-2.pdf',fRevive:'Dead-link revival',fSsd:'SSD guard',wBuffer:'Buffer',ssdDesc:'Batched writes for a longer disk life',fDup:'Duplicate file detection',dupDesc:'A finished file is compared by hash',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',clipMonitor:'Clipboard monitor',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole ZIP',zipPick:'Pick files',zipQ:'This is a ZIP file — how should it download?',clipQ:'Download this link?',dismiss:'Dismiss',clearW:'Clear',doneNotif:'Download complete'};
 function t(k){return (LANG==='en'?EN[k]:FA[k])||EN[k]||k;}
 function faNum(n){return String(n).replace(/[0-9]/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[+d];});}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
@@ -548,7 +571,7 @@ var toastEl=document.getElementById('toast'),toastTxt=document.getElementById('t
 function toast(msg){toastTxt.textContent=msg;toastEl.classList.add('show');clearTimeout(toastTimer);toastTimer=setTimeout(function(){toastEl.classList.remove('show');},2200);}
 /* ——— Tauri bridge (with a no-op fallback for plain-browser viewing) ——— */
 var HAS_TAURI=!!(window.__TAURI__&&window.__TAURI__.core&&window.__TAURI__.core.invoke);
-var DEFAULT_SETTINGS={download_dir:'',quality:'best',categorize:false,lazy_kill:true,kill_threshold_pct:10,multi_source:true,ssd_mode:false,dedupe:true,http3:false,ssd_buffer_mb:64,revive_auto:false,autopilot:false,autopilot_cap_pct:20,schedule_enabled:false,schedule_from:'22:00',schedule_to:'06:00',speed_limit_kbps:0,torrent_upload_kbps:0,accent:0,dark:false,lang_en:false};
+var DEFAULT_SETTINGS={download_dir:'',quality:'best',categorize:false,lazy_kill:true,kill_threshold_pct:10,multi_source:true,ssd_mode:false,dedupe:true,connections:0,chunk_kb:0,retries:0,speed_limit_kbps:0,ssd_buffer_mb:4,revive_auto:false,torrent_upload_kbps:0,torrent_port:6881,torrent_dht:true,seed_after:false,proxy_mode:'system',proxy_addr:'',proxy_bypass:'',video_subtitles:false,video_sub_lang:'fa',video_embed_subs:false,auto_resume:true,auto_rename:false,clipboard_watch:false,notify_done:true,sound_done:false,accent:0,dark:false,lang_en:false};
 function invoke(cmd,args){
  if(HAS_TAURI)return window.__TAURI__.core.invoke(cmd,args||{});
  switch(cmd){
@@ -556,6 +579,9 @@ function invoke(cmd,args){
   case 'default_settings': return Promise.resolve(JSON.parse(JSON.stringify(DEFAULT_SETTINGS)));
   case 'list_tasks': return Promise.resolve([]);
   case 'app_stats': return Promise.resolve({ram_mb:null});
+  case 'pick_folder': return Promise.resolve(null);
+  case 'clipboard_text': return Promise.reject(new Error('no clipboard'));
+  case 'hash_file': return Promise.resolve('');
   default: return Promise.resolve(null);
  }
 }
@@ -607,7 +633,9 @@ function toVM(s){
  if(s.state==='error'&&s.error)badges.push({t:s.error,gray:1});
  return {id:s.id,raw:s,name:s.name,ext:ext,kind:kindUi,
   meta:{fa:KIND[kindUi].fa,en:KIND[kindUi].en},badges:badges,
-  total:s.total,downloaded:s.downloaded,pct:s.pct,speed:s.speed_bps,eta:s.eta_secs,conns:s.connections,
+  total:s.total,downloaded:s.downloaded,pct:s.pct,speed:s.speed_bps,eta:s.eta_secs,
+  conns:s.kind==='torrent'?(s.peers||0):s.connections,
+  parent:(s.parent==null?null:s.parent),entry:s.entry||null,peers:s.peers||0,
   uiState:s.state==='done'?'done':'active',
   paused:s.state==='paused'||s.state==='error',
   isError:s.state==='error',
@@ -626,15 +654,35 @@ function cardHTML(d){
    actions='<button class="icon-btn pause-btn'+(d.paused?' paused':'')+'" type="button" data-act="pause" aria-label="pause"><svg class="ic ic-pause"><use href="#i-pause"/></svg><svg class="ic ic-play"><use href="#i-play"/></svg></button><button class="icon-btn" type="button" data-act="del" aria-label="delete"><svg class="ic"><use href="#i-x"/></svg></button><button class="icon-btn" type="button" data-act="open" aria-label="details"><svg class="ic"><use href="#i-chev"/></svg></button>';
    stats='<span><span class="mono pct">'+Math.floor(d.pct)+'%</span><span>'+t('of')+'</span><span class="mono">'+humanBytes(d.total)+'</span></span><span><span>'+t('speed')+'</span><span class="mono spd spd-live">'+humanBps(d.paused?0:d.speed)+'</span></span><span><span>'+t('left')+'</span><span class="mono eta">'+fmtEta(d.eta)+'</span></span>'+(d.conns?'<span><span>'+t('conns')+'</span><span class="mono">'+d.conns+'</span></span>':'');
  }
- return '<article class="dl" data-state="'+d.uiState+'" data-id="'+d.id+'"><div class="dl-top"><span class="ftype">'+esc(d.ext)+'</span><div class="dl-main"><div class="dl-name">'+esc(d.name)+'</div><div class="dl-meta"><span>'+esc(meta)+'</span>'+badges+'</div></div><div class="dl-actions">'+actions+'</div></div><div class="bar"><i class="fill" style="width:'+d.pct+'%'+(d.paused?';opacity:.35':'')+'"></i></div><div class="dl-nums">'+stats+'</div></article>';
+ return '<article class="dl'+(d.isChild?' child':'')+'" data-state="'+d.uiState+'" data-id="'+d.id+'"><div class="dl-top"><span class="ftype">'+esc(d.ext)+'</span><div class="dl-main"><div class="dl-name">'+esc(d.name)+'</div><div class="dl-meta"><span>'+esc(meta)+'</span>'+badges+'</div></div><div class="dl-actions">'+actions+'</div></div><div class="bar"><i class="fill" style="width:'+d.pct+'%'+(d.paused?';opacity:.35':'')+'"></i></div><div class="dl-nums">'+stats+'</div></article>';
 }
 function recount(){
  var a=VMS.filter(function(d){return d.uiState==='active';}).length,dn=VMS.length-a;
  document.getElementById('cntAll').textContent=VMS.length;document.getElementById('cntActive').textContent=a;document.getElementById('cntDone').textContent=dn;
  document.getElementById('dlSub').textContent=LANG==='en'?(VMS.length+' files · '+a+' downloading'):(faNum(VMS.length)+' فایل · '+faNum(a)+' تا در حال دانلود');
 }
+var collapsedGroups={};
 function renderDownloads(){
- var out='';VMS.forEach(function(d){if(curFilter==='all'||d.uiState===curFilter)out+=cardHTML(d);});
+ /* item 12: collapsible status groups; ZIP children nest under their
+    parent archive card. */
+ var byParent={},tops=[];
+ VMS.forEach(function(d){
+  if(d.parent!=null&&VMAP[d.parent]){(byParent[d.parent]=byParent[d.parent]||[]).push(d);}
+  else tops.push(d);
+ });
+ function groupHTML(key,label){
+  var list=tops.filter(function(d){return d.uiState===key;});
+  if(!list.length)return '';
+  if(curFilter!=='all'&&curFilter!==key)return '';
+  var closed=!!collapsedGroups[key];
+  var out='<button class="group-head'+(closed?' closed':'')+'" type="button" data-group="'+key+'"><svg class="ic"><use href="#i-chev"/></svg><span>'+label+'</span><span class="cnt">'+list.length+'</span></button>';
+  if(!closed)list.forEach(function(d){
+   out+=cardHTML(d);
+   (byParent[d.id]||[]).forEach(function(c){c.isChild=true;out+=cardHTML(c);c.isChild=false;});
+  });
+  return out;
+ }
+ var out=groupHTML('active',t('downloading'))+groupHTML('done',t('completed'));
  dlList.innerHTML=out;
  document.getElementById('emptyNote').classList.toggle('show',out==='');
  recount();
@@ -655,6 +703,8 @@ function togglePause(id){var d=VMAP[id];if(!d||d.uiState!=='active')return;
  if(curDetailId===id){d.paused=!d.paused;syncDetailPause();}
 }
 dlList.addEventListener('click',function(e){
+ var gh=e.target.closest('[data-group]');
+ if(gh){var g=gh.getAttribute('data-group');collapsedGroups[g]=!collapsedGroups[g];renderDownloads();return;}
  var card=e.target.closest('.dl');if(!card)return;var id=+card.getAttribute('data-id');
  var btn=e.target.closest('[data-act]');
  if(btn){e.stopPropagation();var act=btn.getAttribute('data-act');
@@ -674,35 +724,50 @@ function syncBound(key){document.querySelectorAll('[data-set="'+key+'"]').forEac
 document.querySelectorAll('[data-toggle]').forEach(function(tg){tg.addEventListener('click',function(){tg.classList.toggle('on');syncStateLbl(tg);var key=tg.getAttribute('data-set');if(key){SETTINGS[key]=tg.classList.contains('on');syncBound(key);persist();}});});
 /* ZIP selective flow (features section list) */
 var zipBox=document.querySelector('.zip-list');
+var zipHomeHTML=zipBox?zipBox.innerHTML:'';
 var pendingZip=null;
 function renderZipEntries(){
  if(!pendingZip||!zipBox)return;
- var out='<div class="zipfile"><span class="mono">'+esc(pendingZip.url)+'</span><button class="get" type="button" data-whole="1">'+t('zipWhole')+'</button></div>';
+ var out='<div class="zipfile"><span class="mono">'+esc(pendingZip.url)+'</span><button class="get" type="button" data-whole="1">'+t('zipWhole')+'</button><button class="get" type="button" data-clear="1" style="background:var(--surface);color:var(--muted);border:1px solid var(--line)"><svg class="ic sm"><use href="#i-x"/></svg>'+t('clearW')+'</button></div>';
  pendingZip.entries.forEach(function(en){
   if(en.is_dir)return;
-  out+='<div class="zipfile"><span>'+esc(en.name)+'</span><span class="mono">'+humanBytes(en.uncompressed_size)+'</span><button class="get" type="button" data-entry="'+esc(en.name)+'">'+t('onlyThis')+'</button></div>';
+  var got=pendingZip.got&&pendingZip.got[en.name];
+  out+='<div class="zipfile'+(got?' done':'')+'"><span>'+esc(en.name)+'</span><span class="mono">'+humanBytes(en.uncompressed_size)+'</span><button class="get" type="button" data-entry="'+esc(en.name)+'">'+(got?t('queued'):t('onlyThis'))+'</button></div>';
  });
  zipBox.innerHTML=out;
 }
+function clearZipPanel(){pendingZip=null;if(zipBox)zipBox.innerHTML=zipHomeHTML;}
 if(zipBox)zipBox.addEventListener('click',function(e){
+ var clear=e.target.closest('[data-clear]');
  var whole=e.target.closest('[data-whole]');
  var get=e.target.closest('[data-entry]');
  var sample=e.target.closest('[data-get]');
+ if(clear){clearZipPanel();return;}
  if(whole&&pendingZip){invoke('add_task',{url:pendingZip.url,opts:{}}).then(function(){toast(t('added'));lastSig='__none__';refresh();}).catch(function(err){toast(String(err));});return;}
- if(get&&pendingZip){var name=get.getAttribute('data-entry');invoke('zip_get',{url:pendingZip.url,entry:name}).then(function(){get.closest('.zipfile').classList.add('done');get.textContent=t('queued');toast(t('added'));lastSig='__none__';refresh();}).catch(function(err){toast(String(err));});return;}
+ if(get&&pendingZip){
+  var name=get.getAttribute('data-entry');
+  if(pendingZip.got&&pendingZip.got[name]){toast(t('queued'));return;}
+  var parentTask=null;
+  VMS.forEach(function(d){if(d.url===pendingZip.url&&d.parent==null)parentTask=d;});
+  invoke('zip_get',{url:pendingZip.url,entry:name,parent:parentTask?parentTask.id:null}).then(function(){
+   pendingZip.got=pendingZip.got||{};pendingZip.got[name]=true;
+   get.closest('.zipfile').classList.add('done');get.textContent=t('queued');toast(t('added'));lastSig='__none__';refresh();
+  }).catch(function(err){toast(String(err));});
+  return;
+ }
  if(sample&&!pendingZip){sample.closest('.zipfile').classList.add('done');sample.textContent=t('queued');}
 });
 /* detect + add + clipboard */
 var input=document.getElementById('linkInput'),badge=document.getElementById('detectBadge');
 function detect(){var val=input.value.trim();if(!val){badge.className='detect';badge.textContent='';return;}badge.className='detect show';badge.textContent=KIND[kindOf(val)][LANG];}
 input.addEventListener('input',detect);
-document.getElementById('addBtn').addEventListener('click',function(){
- var url=input.value.trim();if(!url){input.focus();return;}
+/* ——— add flow (item 11: ZIP offers BOTH paths, never forced) ——— */
+var zipChoice=document.getElementById('zipChoice'),zipChoiceLink=document.getElementById('zipChoiceLink'),zipPendingUrl='';
+function submitUrl(url){
+ url=(url||'').trim();if(!url)return;
  if(kindOf(url)==='archive'){
-  invoke('zip_list',{url:url}).then(function(entries){
-   pendingZip={url:url,entries:entries};renderZipEntries();showSettings('features');toast(t('zipLoaded'));
-   input.value='';badge.className='detect';badge.textContent='';
-  }).catch(function(err){toast(String(err));});
+  zipPendingUrl=url;zipChoiceLink.textContent=url;zipChoice.hidden=false;
+  input.value='';badge.className='detect';badge.textContent='';
   return;
  }
  invoke('add_task',{url:url,opts:{}}).then(function(){
@@ -710,10 +775,49 @@ document.getElementById('addBtn').addEventListener('click',function(){
   lastSig='__none__';refresh();
   input.value='';badge.className='detect';badge.textContent='';toast(t('added'));
  }).catch(function(err){toast(String(err));});
+}
+document.getElementById('addBtn').addEventListener('click',function(){
+ var url=input.value.trim();if(!url){input.focus();return;}
+ submitUrl(url);
 });
+document.getElementById('zipWholeBtn').addEventListener('click',function(){
+ var url=zipPendingUrl;zipChoice.hidden=true;zipPendingUrl='';
+ if(url)invoke('add_task',{url:url,opts:{}}).then(function(){toast(t('added'));lastSig='__none__';refresh();}).catch(function(err){toast(String(err));});
+});
+document.getElementById('zipPickBtn').addEventListener('click',function(){
+ var url=zipPendingUrl;zipChoice.hidden=true;zipPendingUrl='';if(!url)return;
+ invoke('zip_list',{url:url}).then(function(entries){
+  pendingZip={url:url,entries:entries,got:{}};renderZipEntries();showSettings('features');toast(t('zipLoaded'));
+ }).catch(function(err){toast(String(err));});
+});
+document.getElementById('zipChoiceX').addEventListener('click',function(){zipChoice.hidden=true;zipPendingUrl='';});
+/* ——— clipboard (item 5): watch + offer, never auto-start ——— */
+var clipPrompt=document.getElementById('clipPrompt'),clipPromptLink=document.getElementById('clipPromptLink');
+var clipSeen='',clipDismissed='',clipCandidate='';
+function isLinkText(txt){return /^https?:\/\/\S+$/i.test(txt)||/^magnet:\?\S+$/i.test(txt);}
+function offerClipboard(txt){
+ if(txt===clipSeen||txt===clipDismissed)return;
+ clipSeen=txt;clipCandidate=txt;clipPromptLink.textContent=txt;clipPrompt.hidden=false;
+}
+document.getElementById('clipYes').addEventListener('click',function(){
+ clipPrompt.hidden=true;var u=clipCandidate;clipCandidate='';if(u)submitUrl(u);
+});
+document.getElementById('clipNo').addEventListener('click',function(){
+ clipPrompt.hidden=true;clipDismissed=clipCandidate;clipCandidate='';
+});
+setInterval(function(){
+ if(!booted||!SETTINGS.clipboard_watch)return;
+ invoke('clipboard_text').then(function(txt){
+  txt=(txt||'').trim();
+  if(txt&&isLinkText(txt))offerClipboard(txt);
+ }).catch(function(){});
+},1500);
 document.getElementById('clipBtn').addEventListener('click',function(){
- function fail(){toast(t('clipEmpty'));}
- if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(function(txt){txt=(txt||'').trim();if(txt&&(txt.indexOf('http')===0||txt.indexOf('magnet:')===0)){input.value=txt;detect();toast(t('clipLoaded'));}else fail();}).catch(fail);}else fail();
+ function use(txt){txt=(txt||'').trim();if(txt&&(txt.indexOf('http')===0||txt.indexOf('magnet:')===0)){input.value=txt;detect();toast(t('clipLoaded'));}else toast(t('clipEmpty'));}
+ invoke('clipboard_text').then(use).catch(function(){
+  if(navigator.clipboard&&navigator.clipboard.readText){navigator.clipboard.readText().then(use).catch(function(){toast(t('clipEmpty'));});}
+  else toast(t('clipEmpty'));
+ });
 });
 /* ——— views ——— */
 var mainView=document.getElementById('mainView'),settingsView=document.getElementById('settingsView'),detailView=document.getElementById('detailView');
@@ -726,7 +830,6 @@ document.getElementById('topSettingsBtn').addEventListener('click',function(){sh
 navSettings.addEventListener('click',function(){showSettings();});
 navDownloads.addEventListener('click',showDownloads);
 document.getElementById('backBtn').addEventListener('click',showDownloads);
-document.getElementById('scheduleBtn').addEventListener('click',function(){showSettings('schedule');});
 /* ——— detail view ——— */
 var dExt=document.getElementById('dExt'),dName=document.getElementById('dName'),dMeta=document.getElementById('dMeta'),dStatus=document.getElementById('dStatus'),dFill=document.getElementById('dFill'),dSegs=document.getElementById('dSegments'),dSegInfo=document.getElementById('dSegInfo'),dSize=document.getElementById('dSize'),dGot=document.getElementById('dGot'),dBigSpeed=document.getElementById('dBigSpeed'),dChartPath=document.getElementById('dChartPath'),dChartArea=document.getElementById('dChartArea'),dEta=document.getElementById('dEta'),dConns=document.getElementById('dConns'),dSource=document.getElementById('dSource'),dFolder=document.getElementById('dFolder'),dUrl=document.getElementById('dUrl'),dPause=document.getElementById('dPause'),dPauseLbl=document.getElementById('dPauseLbl'),dPauseUse=document.getElementById('dPauseUse'),reviveBox=document.getElementById('reviveBox');
 function syncDetailPause(){var d=VMAP[curDetailId];if(!d)return;var p=d.uiState==='active'&&d.paused;dPauseLbl.textContent=d.uiState==='done'?t('completed'):(p?t('resume'):t('pauseW'));dPauseUse.setAttribute('href',p?'#i-play':'#i-pause');dPause.classList.toggle('paused',p);}
@@ -749,6 +852,7 @@ function openDetail(id){var d=VMAP[id];if(!d)return;curDetailId=id;
  dMeta.textContent=d.meta[LANG];
  dSize.textContent=humanBytes(d.total);dSource.textContent=d.meta[LANG];dFolder.textContent=d.dir;dUrl.textContent=d.url;
  dPause.style.display=d.uiState==='done'?'none':'';
+ var hr=document.getElementById('dHashRow');if(hr)hr.hidden=true;
  if(reviveBox){reviveBox.hidden=true;reviveBox.innerHTML='';}
  dHist=[0,0];
  showView('detail');refreshDetail();
@@ -759,7 +863,17 @@ document.getElementById('dCopy').addEventListener('click',function(){var d=VMAP[
 document.getElementById('dOpenFolder').addEventListener('click',function(){var d=VMAP[curDetailId];if(!d)return;invoke('open_folder',{path:d.path||d.dir}).then(function(){toast(t('folderOpened'));}).catch(function(){});});
 document.getElementById('dVerify').addEventListener('click',function(){
  var d=VMAP[curDetailId];if(!d)return;
- if(!d.isError){toast(t('verifying'));setTimeout(function(){toast(t('verified'));},900);return;}
+ if(!d.isError){
+  /* real verification: compute the file's SHA-256 in the backend */
+  if(!d.path){toast(t('verifying'));return;}
+  toast(t('verifying'));
+  invoke('hash_file',{path:d.path}).then(function(h){
+   var row=document.getElementById('dHashRow'),val=document.getElementById('dHash');
+   if(row&&val){val.textContent=h;row.hidden=false;}
+   toast(t('verified'));
+  }).catch(function(err){toast(String(err));});
+  return;
+ }
  /* dead link: look for revival candidates and offer them inline */
  toast(t('verifying'));
  invoke('revive',{url:d.url}).then(function(cands){
@@ -779,12 +893,29 @@ if(reviveBox)reviveBox.addEventListener('click',function(e){
 document.getElementById('dDelete').addEventListener('click',function(){if(curDetailId<0)return;var id=curDetailId;curDetailId=-1;invoke('remove_task',{id:id}).then(function(){renderDownloads();showView('main');lastSig='__none__';refresh();toast(t('deleted'));});});
 /* ——— settings ——— */
 var navBtns=document.querySelectorAll('.set-nav button'),secs=document.querySelectorAll('.set-sec');
-function activateSec(name){navBtns.forEach(function(n){n.classList.toggle('active',n.getAttribute('data-sec')===name);});secs.forEach(function(s){s.classList.toggle('active',s.getAttribute('data-sec')===name);});}
+var curSec='general';
+function activateSec(name){curSec=name;navBtns.forEach(function(n){n.classList.toggle('active',n.getAttribute('data-sec')===name);});secs.forEach(function(s){s.classList.toggle('active',s.getAttribute('data-sec')===name);});}
 navBtns.forEach(function(n){n.addEventListener('click',function(){activateSec(n.getAttribute('data-sec'));});});
-document.querySelectorAll('.day').forEach(function(d){d.addEventListener('click',function(){d.classList.toggle('active');});});
-document.getElementById('pickFolderBtn').addEventListener('click',function(){document.getElementById('setFolder').focus();toast(t('folderPicked'));});
+/* settings search: a real filter over the setting rows */
+var setSearch=document.getElementById('setSearch');
+if(setSearch)setSearch.addEventListener('input',function(){
+ var q=setSearch.value.trim().toLowerCase();
+ if(!q){activateSec(curSec);document.querySelectorAll('.set-sec .srow,.set-sec .feat-row').forEach(function(r){r.style.display='';});return;}
+ secs.forEach(function(s){
+  var any=false;
+  s.querySelectorAll('.srow,.feat-row').forEach(function(r){
+   var hit=r.textContent.toLowerCase().indexOf(q)>-1;
+   r.style.display=hit?'':'none';if(hit)any=true;
+  });
+  s.classList.toggle('active',any);
+ });
+});
+document.getElementById('pickFolderBtn').addEventListener('click',function(){
+ invoke('pick_folder').then(function(p){
+  if(p){SETTINGS.download_dir=p;setFieldVal('setFolder',p);persist();toast(t('folderPicked'));}
+ }).catch(function(){});
+});
 function setFieldVal(id,val){var el=document.getElementById(id);if(el)el.value=val;}
-function snapSelect(id,options){var el=document.getElementById(id);if(!el)return null;var cur=SETTINGS[id==='setLazy'?'kill_threshold_pct':'autopilot_cap_pct'];var best=null,bd=1e9;options.forEach(function(o){var dd=Math.abs(o-cur);if(dd<bd){bd=dd;best=o;}});el.value=String(best);return best;}
 function applySettingsToUI(){
  html.setAttribute('data-theme',SETTINGS.dark?'dark':'light');
  setAccent(ACCENT_ORDER[SETTINGS.accent]||'red');
@@ -794,10 +925,18 @@ function applySettingsToUI(){
  setFieldVal('setUpCap',SETTINGS.torrent_upload_kbps);
  setFieldVal('setQuality',SETTINGS.quality);
  setFieldVal('setBuffer',String(SETTINGS.ssd_buffer_mb));
- setFieldVal('setFrom',SETTINGS.schedule_from);
- setFieldVal('setTo',SETTINGS.schedule_to);
- var lv=snapSelect('setLazy',[10,25,50]);if(lv!=null)SETTINGS.kill_threshold_pct=lv;
- var gv=snapSelect('setGameCap',[10,20,50,0]);if(gv!=null)SETTINGS.autopilot_cap_pct=gv;
+ setFieldVal('setConn',String(SETTINGS.connections||0));
+ setFieldVal('setChunk',String(SETTINGS.chunk_kb||0));
+ setFieldVal('setRetry',String(SETTINGS.retries||10));
+ setFieldVal('setProxy',SETTINGS.proxy_mode||'system');
+ setFieldVal('setProxyAddr',SETTINGS.proxy_addr||'');
+ setFieldVal('setProxyBypass',SETTINGS.proxy_bypass||'');
+ setFieldVal('setPort',SETTINGS.torrent_port||6881);
+ setFieldVal('setDht',SETTINGS.torrent_dht===false?'false':'true');
+ setFieldVal('setSubLang',SETTINGS.video_sub_lang||'fa');
+ document.querySelectorAll('.ssd-buf-val').forEach(function(el){el.textContent=(SETTINGS.ssd_buffer_mb||4)+' MB';});
+ var lv=[10,25,50].reduce(function(a,b){return Math.abs(b-SETTINGS.kill_threshold_pct)<Math.abs(a-SETTINGS.kill_threshold_pct)?b:a;});
+ setFieldVal('setLazy',String(lv));SETTINGS.kill_threshold_pct=lv;
  var fol=document.querySelector('.status-folder .mono');if(fol)fol.textContent=SETTINGS.download_dir||'~/Downloads/RDM';
 }
 function bindField(id,key,parse){
@@ -807,12 +946,18 @@ function bindField(id,key,parse){
 bindField('setFolder','download_dir',function(v){return v;});
 bindField('setCap','speed_limit_kbps',function(v){return parseInt(v,10)||0;});
 bindField('setLazy','kill_threshold_pct',function(v){return parseFloat(v)||10;});
-bindField('setGameCap','autopilot_cap_pct',function(v){return parseInt(v,10)||0;});
-bindField('setBuffer','ssd_buffer_mb',function(v){return parseInt(v,10)||64;});
+bindField('setBuffer','ssd_buffer_mb',function(v){var n=parseInt(v,10)||4;document.querySelectorAll('.ssd-buf-val').forEach(function(el){el.textContent=n+' MB';});return n;});
 bindField('setQuality','quality',function(v){return v;});
 bindField('setUpCap','torrent_upload_kbps',function(v){return parseInt(v,10)||0;});
-bindField('setFrom','schedule_from',function(v){return v;});
-bindField('setTo','schedule_to',function(v){return v;});
+bindField('setConn','connections',function(v){return parseInt(v,10)||0;});
+bindField('setChunk','chunk_kb',function(v){return parseInt(v,10)||0;});
+bindField('setRetry','retries',function(v){return parseInt(v,10)||10;});
+bindField('setProxy','proxy_mode',function(v){return v;});
+bindField('setProxyAddr','proxy_addr',function(v){return v;});
+bindField('setProxyBypass','proxy_bypass',function(v){return v;});
+bindField('setPort','torrent_port',function(v){return parseInt(v,10)||6881;});
+bindField('setDht','torrent_dht',function(v){return v==='true';});
+bindField('setSubLang','video_sub_lang',function(v){return v;});
 document.getElementById('resetBtn').addEventListener('click',function(){
  invoke('default_settings').then(function(d){SETTINGS=d;return invoke('save_settings',{settings:SETTINGS});}).then(function(){
   applySettingsToUI();setLang(SETTINGS.lang_en?'en':'fa');toast(t('resetDone'));
@@ -855,9 +1000,35 @@ function updateSpeedCard(){
  var r=buildSegsFromFracs(document.getElementById('segments'),firstSeg?firstSeg.segments:[]);
  if(segHeadNums.length>=3){segHeadNums[0].textContent=r.done;segHeadNums[1].textContent=r.act;segHeadNums[2].textContent=r.queue;}
 }
+/* ——— completion notifications (wired notify_done / sound_done) ——— */
+var prevStates={};
+function beep(){
+ try{
+  var AC=window.AudioContext||window.webkitAudioContext;if(!AC)return;
+  var ctx=new AC(),o=ctx.createOscillator(),g=ctx.createGain();
+  o.connect(g);g.connect(ctx.destination);o.frequency.value=880;
+  g.gain.setValueAtTime(0.12,ctx.currentTime);
+  g.gain.exponentialRampToValueAtTime(0.001,ctx.currentTime+0.35);
+  o.start();o.stop(ctx.currentTime+0.4);
+ }catch(e){}
+}
+function notifyDone(d){
+ if(SETTINGS.notify_done){
+  toast(t('doneNotif')+': '+d.name);
+  try{
+   if(window.Notification&&Notification.permission==='granted')new Notification('RDM',{body:d.name});
+   else if(window.Notification&&Notification.permission!=='denied')Notification.requestPermission();
+  }catch(e){}
+ }
+ if(SETTINGS.sound_done)beep();
+}
 function refresh(){
  invoke('list_tasks').then(function(list){
   TASKS=list;VMS=list.map(toVM);VMAP={};VMS.forEach(function(d){VMAP[d.id]=d;});
+  VMS.forEach(function(d){
+   if(prevStates[d.id]&&prevStates[d.id]!=='done'&&d.raw.state==='done')notifyDone(d);
+   prevStates[d.id]=d.raw.state;
+  });
   var sig=VMS.map(function(d){return d.id+':'+d.uiState+':'+d.paused+':'+d.name+':'+d.total+':'+(d.badges.length);}).join('|');
   if(sig!==lastSig){lastSig=sig;renderDownloads();}else{updateCardsInPlace();recount();}
   updateSpeedCard();

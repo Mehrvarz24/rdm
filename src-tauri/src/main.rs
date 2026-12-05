@@ -52,6 +52,12 @@ struct TaskSnapshot {
     mirrors_used: usize,
     lazy_kills: usize,
     note: Option<String>,
+    /// Parent archive task id (selective-ZIP children only).
+    parent: Option<u64>,
+    /// Archive entry name (selective-ZIP children only).
+    entry: Option<String>,
+    /// Connected peers (torrent only).
+    peers: usize,
 }
 
 fn snapshot(task: &Arc<Task>) -> TaskSnapshot {
@@ -99,6 +105,9 @@ fn snapshot(task: &Arc<Task>) -> TaskSnapshot {
         mirrors_used: st.mirrors_used.load(Ordering::Relaxed),
         lazy_kills: st.lazy_kills.load(Ordering::Relaxed),
         note: st.note.lock().unwrap().clone(),
+        parent: task.parent,
+        entry: task.entry.clone(),
+        peers: st.peers.load(Ordering::Relaxed),
     }
 }
 
@@ -153,10 +162,10 @@ fn add_task(state: tauri::State<AppState>, url: String, opts: Option<AddOpts>) -
 fn pause_task(state: tauri::State<AppState>, id: u64) -> bool {
     match find_task(&state, id) {
         Some(t) => {
-            // Same mechanism the egui GUI used: set the pause flag;
-            // the engine winds the download down and the task lands
-            // in Status::Paused (its sidecar keeps it resumable).
-            t.pause.store(true, Ordering::Relaxed);
+            // Manager::pause flips the flag (HTTP/video workers wind
+            // down within ~500 ms thanks to sliced I/O) and pauses the
+            // live torrent session for torrent tasks.
+            state.manager.pause(&t);
             true
         }
         None => false,
@@ -226,14 +235,32 @@ async fn zip_list(
 }
 
 /// Extract one entry of a remote ZIP (range requests only) and
-/// register the result as a completed task, like the egui GUI did.
+/// register the result as a completed task under its parent archive
+/// task. A repeated call for the same (parent, entry) returns the
+/// existing child's path instead of extracting a duplicate (item 12).
 #[tauri::command]
 async fn zip_get(
     state: tauri::State<'_, AppState>,
     url: String,
     entry: String,
     dest_dir: Option<String>,
+    parent: Option<u64>,
 ) -> Result<String, String> {
+    if let Some(pid) = parent {
+        if let Some(child) = state.manager.find_child(pid, &entry) {
+            if let Some(p) = child.state.path.lock().unwrap().clone() {
+                if p.exists() {
+                    return Ok(p.display().to_string());
+                }
+            }
+        }
+    } else if let Some(child) = state.manager.find_child_by_url(&url, &entry) {
+        if let Some(p) = child.state.path.lock().unwrap().clone() {
+            if p.exists() {
+                return Ok(p.display().to_string());
+            }
+        }
+    }
     let engine = state.manager.engine();
     let dir = dest_dir.map(PathBuf::from).unwrap_or_else(|| {
         state.settings.lock().unwrap().download_dir_path()
@@ -245,7 +272,21 @@ async fn zip_get(
         .file_name()
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| entry.clone());
-    state.manager.note_task(name, path.clone(), dir);
+    match parent {
+        Some(pid) => {
+            state
+                .manager
+                .note_task_child(name, path.clone(), dir, pid, entry, &url);
+        }
+        None => {
+            // No parent task exists for this archive: parent id 0 is
+            // never a real task (ids start at 1), and the archive URL
+            // stored on the child keeps (url, entry) dedupe working.
+            state
+                .manager
+                .note_task_child(name, path.clone(), dir, 0, entry, &url);
+        }
+    }
     Ok(path.display().to_string())
 }
 
@@ -328,6 +369,35 @@ fn default_settings() -> Settings {
 // ---------------------------------------------------------------------------
 // Misc
 // ---------------------------------------------------------------------------
+
+/// Native folder picker (item 3): returns the chosen folder path, or
+/// None when the user cancels.
+#[tauri::command]
+async fn pick_folder() -> Option<String> {
+    rfd::AsyncFileDialog::new()
+        .pick_folder()
+        .await
+        .map(|h| h.path().display().to_string())
+}
+
+/// Current clipboard text (item 5): the frontend polls this when the
+/// clipboard-watch setting is on and offers to download new links —
+/// it never auto-starts anything.
+#[tauri::command]
+fn clipboard_text() -> Result<String, String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    cb.get_text().map_err(|e| e.to_string())
+}
+
+/// SHA-256 of a local file (detail-page verify button): lets the user
+/// confirm a finished download's integrity against a known hash.
+#[tauri::command]
+async fn hash_file(path: String) -> Result<String, String> {
+    tokio::task::spawn_blocking(move || rdm::dedupe::hash_file(std::path::Path::new(&path)))
+        .await
+        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())
+}
 
 /// Open a file's folder (or the folder itself) in the OS file
 /// manager — same per-OS behaviour as the egui GUI.
@@ -446,6 +516,15 @@ fn main() {
         settings_path.display()
     ));
 
+    // Item 15: restore the previous session's tasks, then persist on
+    // every change (tasks.json sits next to settings.json).
+    let tasks_path = settings_path
+        .parent()
+        .map(|p| p.join("tasks.json"))
+        .unwrap_or_else(|| PathBuf::from("tasks.json"));
+    manager.restore_from(&tasks_path);
+    manager.enable_persistence(tasks_path);
+
     let state = AppState {
         manager,
         settings: Mutex::new(settings),
@@ -469,6 +548,9 @@ fn main() {
             default_settings,
             open_folder,
             app_stats,
+            pick_folder,
+            clipboard_text,
+            hash_file,
         ])
         .run(tauri::generate_context!())
         .expect("error while running RDM");

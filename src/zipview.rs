@@ -43,7 +43,7 @@ fn u32le(b: &[u8], off: usize) -> u32 {
 /// GET bytes [start, end] (inclusive) and require a 206 response.
 async fn get_range(engine: &Engine, url: &str, start: u64, end: u64) -> Result<Vec<u8>> {
     let resp = engine
-        .client
+        .client()
         .get(url)
         .header(reqwest::header::RANGE, format!("bytes={}-{}", start, end))
         .send()

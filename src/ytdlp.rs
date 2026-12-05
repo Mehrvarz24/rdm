@@ -1,9 +1,14 @@
-//! yt-dlp integration: video/audio downloads from 1800+ sites via the
-//! yt-dlp binary (found in PATH). Parses --newline progress output.
+//! yt-dlp integration: video/audio downloads from 1800+ sites.
+//!
+//! v2.1 (item 16): yt-dlp/ffmpeg are no longer assumed to be on PATH —
+//! on first use they are fetched once into the app-data tools folder
+//! (see `tools.rs`), with progress notes shown on the task. Extractor
+//! errors are captured from stderr and surfaced on the task.
 
 use anyhow::{anyhow, Context, Result};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::process::Command;
@@ -15,34 +20,111 @@ pub struct VideoProgress {
     pub title: Mutex<String>,
     pub final_path: Mutex<Option<PathBuf>>,
     pub error: Mutex<Option<String>>,
+    /// Status note (tool fetching, merging, …) shown on the task.
+    pub note: Mutex<String>,
+    /// Real byte counts when yt-dlp reports a total size.
+    pub total_bytes: Mutex<u64>,
+    pub downloaded_bytes: Mutex<u64>,
+    pub speed_bps: Mutex<f64>,
+    pub finished: Mutex<bool>,
 }
 
-pub fn find_ytdlp() -> Option<String> {
-    for cand in ["yt-dlp", "yt-dlp.exe"] {
-        if std::process::Command::new(cand)
-            .arg("--version")
-            .stdout(Stdio::null())
-            .stderr(Stdio::null())
-            .status()
-            .map(|s| s.success())
-            .unwrap_or(false)
-        {
-            return Some(cand.to_string());
+/// Video options wired from Settings (format, subtitles).
+#[derive(Clone)]
+pub struct VideoOptions {
+    /// "best" | "1080" | "720" | "480" | "audio"
+    pub format: String,
+    pub subtitles: bool,
+    /// Subtitle language code, e.g. "fa" or "en".
+    pub sub_lang: String,
+    pub embed_subs: bool,
+}
+
+impl Default for VideoOptions {
+    fn default() -> Self {
+        Self {
+            format: "best".to_string(),
+            subtitles: false,
+            sub_lang: "fa".to_string(),
+            embed_subs: false,
         }
     }
-    None
 }
 
-/// quality: "best" | "1080" | "720" | "480" | "audio"
+fn parse_size(tok: &str) -> Option<u64> {
+    let tok = tok.trim().trim_start_matches('~');
+    let (num, mult) = if let Some(s) = tok.strip_suffix("GiB") {
+        (s, 1024.0 * 1024.0 * 1024.0)
+    } else if let Some(s) = tok.strip_suffix("MiB") {
+        (s, 1024.0 * 1024.0)
+    } else if let Some(s) = tok.strip_suffix("KiB") {
+        (s, 1024.0)
+    } else if let Some(s) = tok.strip_suffix('B') {
+        (s, 1.0)
+    } else {
+        return None;
+    };
+    num.trim().parse::<f64>().ok().map(|v| (v * mult) as u64)
+}
+
+/// Parse one `[download] …` progress line into the progress struct.
+fn parse_progress_line(line: &str, p: &VideoProgress) {
+    let body = line.trim_start_matches("[download]").trim();
+    if let Some(pct) = body
+        .split('%')
+        .next()
+        .and_then(|s| s.trim().parse::<f64>().ok())
+    {
+        *p.pct.lock().unwrap() = pct;
+        // "45.2% of ~ 35.50MiB at 2.10MiB/s ETA 00:09"
+        let toks: Vec<&str> = body.split_whitespace().collect();
+        if let Some(i) = toks.iter().position(|t| *t == "of") {
+            if let Some(sz) = toks.get(i + 1).and_then(|t| parse_size(t)) {
+                *p.total_bytes.lock().unwrap() = sz;
+                let pct_now = *p.pct.lock().unwrap();
+                *p.downloaded_bytes.lock().unwrap() = (sz as f64 * pct_now / 100.0) as u64;
+            }
+        }
+        if let Some(i) = toks.iter().position(|t| *t == "at") {
+            if let Some(sp) = toks.get(i + 1) {
+                *p.speed.lock().unwrap() = sp.to_string();
+                if let Some(b) = parse_size(sp.trim_end_matches("/s")) {
+                    *p.speed_bps.lock().unwrap() = b as f64;
+                }
+            }
+        }
+    }
+}
+
 pub async fn download(
     url: &str,
     dir: &Path,
-    quality: &str,
+    opts: &VideoOptions,
+    pause: Arc<AtomicBool>,
     progress: Arc<VideoProgress>,
 ) -> Result<PathBuf> {
-    let bin = find_ytdlp().ok_or_else(|| anyhow!("yt-dlp not found in PATH"))?;
     std::fs::create_dir_all(dir)?;
-    let fmt = match quality {
+
+    // Item 16: fetch the tools on first use, progress on the task.
+    let bin = {
+        let prog = progress.clone();
+        let mut note = move |s: &str| {
+            *prog.note.lock().unwrap() = s.to_string();
+        };
+        crate::tools::ensure_ytdlp(&mut note).await?
+    };
+    let ffmpeg_dir = {
+        let prog = progress.clone();
+        let mut note = move |s: &str| {
+            *prog.note.lock().unwrap() = s.to_string();
+        };
+        crate::tools::ensure_ffmpeg(&mut note)
+            .await
+            .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+    };
+    *progress.note.lock().unwrap() = String::new();
+
+    let fmt = match opts.format.as_str() {
         "1080" => "bv*[height<=1080]+ba/b[height<=1080]",
         "720" => "bv*[height<=720]+ba/b[height<=720]",
         "480" => "bv*[height<=480]+ba/b[height<=480]",
@@ -61,10 +143,32 @@ pub async fn download(
         "--print".into(),
         "after_move:filepath".into(),
     ];
-    if quality == "audio" {
+    if let Some(fd) = &ffmpeg_dir {
+        args.push("--ffmpeg-location".into());
+        args.push(fd.display().to_string());
+    }
+    if opts.format == "audio" {
         args.push("-x".into());
         args.push("--audio-format".into());
         args.push("mp3".into());
+    }
+    if opts.subtitles {
+        let lang = if opts.sub_lang.trim().is_empty() {
+            "fa"
+        } else {
+            opts.sub_lang.trim()
+        };
+        args.push("--write-subs".into());
+        args.push("--write-auto-subs".into());
+        args.push("--sub-langs".into());
+        args.push(if lang == "all" {
+            ".*".to_string()
+        } else {
+            format!("{}.*", lang)
+        });
+        if opts.embed_subs {
+            args.push("--embed-subs".into());
+        }
     }
     args.push(url.to_string());
 
@@ -82,26 +186,8 @@ pub async fn download(
         while let Ok(Some(line)) = lines.next_line().await {
             let line = line.trim().to_string();
             if line.starts_with("[download]") && line.contains('%') {
-                if let Some(p) = line
-                    .trim_start_matches("[download]")
-                    .trim()
-                    .split('%')
-                    .next()
-                    .and_then(|s| s.trim().parse::<f64>().ok())
-                {
-                    *p1.pct.lock().unwrap() = p;
-                }
-                if let Some(pos) = line.find(" at ") {
-                    let tail = &line[pos + 4..];
-                    let sp: String = tail
-                        .chars()
-                        .take_while(|c| !c.is_whitespace() || *c == ' ')
-                        .collect();
-                    *p1.speed.lock().unwrap() = sp.trim().to_string();
-                }
-            } else if line.starts_with("[download] Destination:")
-                || line.starts_with("[info]")
-            {
+                parse_progress_line(&line, &p1);
+            } else if line.starts_with("[download] Destination:") || line.starts_with("[info]") {
                 if let Some(pos) = line.rfind('/') {
                     *p1.title.lock().unwrap() = line[pos + 1..].to_string();
                 }
@@ -130,19 +216,39 @@ pub async fn download(
             *p2.error.lock().unwrap() = Some(last);
         }
     });
-    let status = child.wait().await?;
+    // Wait for exit, but honor pause promptly by killing the child.
+    let status = loop {
+        if pause.load(Ordering::Relaxed) {
+            let _ = child.kill().await;
+            break None;
+        }
+        match tokio::time::timeout(
+            std::time::Duration::from_millis(300),
+            child.wait(),
+        )
+        .await
+        {
+            Ok(res) => break Some(res.context("yt-dlp wait failed")?),
+            Err(_) => continue,
+        }
+    };
     let _ = t1.await;
     let _ = t2.await;
+    let status = match status {
+        Some(s) => s,
+        None => return Err(anyhow!("paused")),
+    };
     if !status.success() {
         let e = progress
             .error
             .lock()
             .unwrap()
             .clone()
-            .unwrap_or_else(|| "yt-dlp failed".to_string());
+            .unwrap_or_else(|| format!("yt-dlp exited with {}", status));
         return Err(anyhow!(e));
     }
     *progress.pct.lock().unwrap() = 100.0;
+    *progress.finished.lock().unwrap() = true;
     progress
         .final_path
         .lock()

@@ -455,3 +455,178 @@ unbound notification/startup/clipboard toggles) keep the mock's
 UI-only behaviour. Engine limitations from the sections above
 (resume races, hash index trust, ZIP64 rejection, revive ranking)
 are unchanged.
+
+## User-reported issues — first Tauri run on Amir's laptop (2026-12-05 23:29, PARKED by Amir: "keep these, we'll fix later")
+1. **CRITICAL — cancelled download marked complete, file corrupt.** Amir cancelled a download halfway; the app showed it as fully downloaded ("already downloaded: C:\Users\amir\Downloads\RDM\Video\Momentum.2015...mkv", 1.4 GB, 100%) and the file would not open. Suspected root cause: the engine preallocates the target file at full size, so the dedupe pre-check (URL + on-disk size match) cannot distinguish a partial preallocated file from a complete one; a leftover `.rdm.json` resume sidecar existing should mean INCOMPLETE. Fix direction: dedupe verdict must require hash verification or absence of a resume sidecar; cancel must leave task state paused/cancelled, never complete.
+2. **Header area messy/disorganized** (his screenshot, dark mode): the top section (title, swatch row, add bar, the از کلیپ‌بورد / زمان‌بندی / تنظیمات pill row) looks unordered to him — needs a layout tidy-up pass.
+3. **No folder picker.** Choosing a download folder does not open a folder dialog; the user must type the path/name manually. Fix: wire a real folder-picker (Tauri dialog plugin or rfd) to the folder buttons.
+4. General "یکم ایراد داره" — minor glitches, unspecified; ask for specifics when the fix round starts.
+5. **Feature request (Amir, 2026-12-05 23:31): automatic clipboard watch.** When the user copies a download link or magnet, RDM should detect it and offer a prompt ("this link/magnet — download it?") instead of requiring manual paste. Same fix round as items 1–4.
+6. **Slow start / slow stop (Amir, 2026-12-05 23:32).** Downloads ramp up slowly at the start (not slow overall — slow to REACH speed) and pause/stop also takes effect slowly. Suspects: adaptive worker ramp 8→24 is gradual, startup probing/resume checks add latency; pause waits on in-flight connections with long read timeouts before honoring the flag. Fix direction: faster initial connection burst, shorter/cancellable in-flight reads on pause.
+7. **Torrent speed readout stuck at 0.0 (Amir, 2026-12-05 23:33).** On the Big Buck Bunny magnet the detail view showed 0.0 MB/s the whole time while bytes were in fact arriving (18.5 MB landed) — the torrent speed telemetry is not being computed/polled into the UI. Torrent throughput itself was also slow on that swarm; investigate both in the fix round (speed sampling for torrent tasks; peer/DHT/tracker defaults).
+8. **Torrent pause/stop does not work (Amir, 2026-12-05 23:33).** The torrent task ignored pause/stop; Amir had to DELETE the task to halt it. Suspected cause: the pause flag is wired to the HTTP engine path only; torrent tasks need the librqbit handle's pause called through the Manager. Priority fix in the fix round.
+   - Addendum (23:35): after deleting the torrent task, Amir found the file COMPLETE in the folder — i.e. remove_task also does not stop the librqbit session (it kept downloading in the background), and the broken telemetry (item 7) had hidden how far it really was. Same fix: Manager must own the torrent handle lifecycle (pause/resume/delete all call through to librqbit).
+9. **Bottom nav should float (Amir, 2026-12-05 23:36).** The دانلودها/تنظیمات pill bar is in-flow at the very end of the page, so with a long list he must scroll all the way down to reach it. Fix: position:fixed floating pill nav (with enough bottom padding on the content so it never covers the last card's buttons).
+10. **Plus icon on the دانلود button is nearly invisible (Amir, 2026-12-05 23:37).** The + is light grey/lavender on the sage-green accent pill — no contrast. Fix: render it in the on-accent foreground (same dark tone as the «دانلود» label) and check the same class of icon contrast across accent themes.
+11. **ZIP add must offer BOTH paths clearly (Amir, 2026-12-05 23:39).** When a .zip link is added, Amir may want the whole archive as a normal download, not the file-by-file selective flow. The choice (دانلود کامل زیپ / انتخاب فایل‌ها) must be obvious at add time; never force selective.
+12. **Group ZIP-extracted files into a collapsible parent card (Amir, 2026-12-05 23:41).** Each selectively-extracted entry currently becomes its own full task card, making the list very long. Fix: child tasks from one archive nest under the parent ZIP card with an expand/collapse arrow. Related visible defect: the same entry (class.akismet-rest-api.php) appears as 3 separate tasks — repeated «فقط این» on one entry must not spawn duplicate tasks (focus/dedupe the existing one).
+13. **HIGH — HTTP download stalls mid-way and never recovers (confirmed by Amir, 2026-12-05 23:41).** The WordPress ZIP stopped at 17.8/35.5 MB: speed 0.0, segments "17 complete · 0 in progress · 16 queued" — all workers gone while chunks remain queued, no error shown, task sits forever. Suspects: worker error paths (403/429/throttle from the CDN) that exit without re-queue/retry, or a claim deadlock. The engine must detect "queued chunks + zero active workers" and respawn/retry with backoff, and surface an error if the server is refusing.
+   - Correction from Amir (23:42): the collapse request is GENERAL, not ZIP-specific — the whole downloads list gets long with many downloads. Scope: list-level organization for ALL tasks (e.g. collapsible status groups — در حال دانلود / کامل‌شده — and/or compact collapsed cards for completed items), with the ZIP-children grouping as one instance of it.
+   - Second reproduction (23:46, archive.org, NightOfTheLivingDeadRemasteredHD.mp4): 100.4/570.6 MB in, then total death — 24 connections shown, pieces "0 done · 24 downloading · 12 queued", speed flat 0.0 for 60s+ (chart empty). Amir: «یهو میمیره» (it suddenly dies). Signature: ALL connections hang simultaneously and nothing revives them — the lazy killer does not rescue a uniformly-stalled pool (suspect: connections stuck pre-first-byte / in response-wait where no byte samples register, or the abort path never fires). This is the #1 fix-round priority: per-connection stall timeout + respawn regardless of pool mean, plus a watchdog that restarts dead workers.
+14. **ZIP browser panel can't be dismissed (Amir, 2026-12-05 23:47).** After using the selective-ZIP listing (Settings → Features), the loaded archive's entry list stays there with no way to clear it. Fix: a ✕/حذف control on the ZIP panel that unloads the archive and clears the list.
+15. **HIGH — Task list does not survive an app restart (Amir's test, 2026-12-05 23:50).** He closed and reopened RDM: the list is completely empty («اینجا چیزی نیست») — in-progress and completed tasks all gone. The Manager holds tasks in memory only; nothing persists them. Fix: persist the task list (JSON in %APPDATA%\RDM) on every change, restore on launch, and let restored in-progress tasks resume from their `.rdm.json` sidecars.
+16. **Video downloads fail on Windows — yt-dlp not bundled (reported 2026-12-05 23:53).** The ytdlp module shells out to a system `yt-dlp` executable; Amir's laptop has none, so the video feature fails outright there (his test link did not download). Fix round: bundle yt-dlp (and ffmpeg) with the app or download them on first use, and surface a clear error when the extractor itself refuses a site.
+   - Confirmed 23:54: a YouTube link fails the same way — video path is fully dead on Windows until yt-dlp/ffmpeg are bundled.
+   - Decision (Amir, 2026-12-05 23:54): do NOT bundle yt-dlp/ffmpeg into the exe. On first video download, the app fetches them once into its AppData tools folder and reuses them afterwards — exe stays ~18 MB.
+17. **Proxy setting does nothing (Amir, 2026-12-06 00:01).** The proxy fields in Settings are stored but never reach the engine — downloads ignore the in-app proxy entirely. Fix: pass the settings proxy into the engine's client builder (http/https/socks as supported by reqwest), honor a no-proxy list, and apply on save without restart.
+18. **STANDING RULE (Amir, 2026-12-06 00:02): «هیچی ظاهری نباشه» — nothing in the app may be decorative.** Every control in the UI must either work for real or be removed. Applies to the known stored-but-partial set (HTTP/3 toggle, speed cap, bandwidth autopilot, scheduling, torrent upload cap, SSD buffer value, auto-revive) and the frontend-only set (connections/chunk/retry/format/subtitles/torrent port/day chips/notifications): wire each into the engine, or delete the control from the UI. The fix-round report must state, per control, wired or removed.
+
+## Fix round v2.1 (2026-12-06) — per-item results
+
+1. **Dedupe false-complete — FIXED.** A dedupe "duplicate" verdict now
+   completes a task only when the existing file (a) has NO live
+   `.rdm.json` resume sidecar and (b) hash-verifies (SHA-256) against
+   the index entry. Size-only matches never complete anything. Applied
+   in both the Manager (GUI) and the CLI. `engine::has_resume_sidecar`
+   + `engine::sidecar_progress` helpers added.
+2. **Header tidy — DONE.** Title size clamped (46–64px), header row
+   vertically centered, accent swatches pushed to the end of the sub
+   row, add bar spacing tightened — one ordered column at 2560px.
+3. **Folder picker — FIXED.** New `pick_folder` Tauri command (rfd
+   native dialog); the «انتخاب پوشه…» button opens it and saves the
+   chosen path into settings.
+4. **Minor glitches — PARTIAL.** No specifics were ever provided;
+   this round's UI pass (contrast, floating nav, grouping) covers the
+   visible classes of glitches. Needs Amir's specifics for more.
+5. **Clipboard watch — FIXED.** New `clipboard_text` command
+   (arboard); when the (now wired) clipboard-monitor setting is on,
+   the UI polls every 1.5 s and shows «این لینک رو دانلود کنیم؟» with
+   دانلود / رد کردن. It never auto-starts a download.
+6. **Slow start / slow stop — FIXED.** Downloads now start at the
+   full configured worker count immediately (the gradual ramp task
+   was removed); all engine I/O is sliced at 500 ms so pause/stop is
+   honored within ~500 ms instead of waiting out a chunk.
+7. **Torrent telemetry — FIXED.** The Manager polls the live librqbit
+   handle: speed (librqbit estimator with byte-delta fallback),
+   downloaded/total bytes, live peer count, and a ≤256-bucket piece
+   map (prefix-fill approximation — librqbit's public stats expose
+   the checked-piece count, not a per-piece bitfield).
+8. **Torrent lifecycle — FIXED.** The Manager owns a `TorrentJob`
+   (session + handle). Pause calls `Session::pause`, resume calls
+   `Session::unpause`, remove calls `Session::delete` (files kept).
+   No more background downloads after delete.
+9. **Floating bottom nav — FIXED (+ addendum).** `position:fixed`
+   pill, page bottom padding 120px, toast raised above it. Addendum:
+   «دانلودها» acts as home from anywhere (closes detail/settings),
+   «تنظیمات» opens settings — the existing showView wiring does
+   exactly this and was verified.
+10. **Plus icon contrast — FIXED.** New `--accent-fg` variable: dark
+    foreground on the light sage/moss accents, white on the dark
+    ones, applied to the add button, active tabs, settings nav,
+    ZIP «فقط این» buttons and primary action buttons.
+11. **ZIP add choice — FIXED.** Adding a .zip link now shows a choice
+    card: «دانلود کامل زیپ» (normal task) or «انتخاب فایل‌ها»
+    (selective flow). Selective is never forced.
+12. **List organization — FIXED.** The downloads list renders
+    collapsible status groups (در حال دانلود / کامل‌شده) for ALL
+    tasks; selective-ZIP children nest under their parent archive
+    card (indented). Repeated «فقط این» is deduped three ways:
+    frontend got-set, backend (parent, entry) lookup, and
+    (archive URL, entry) lookup when no parent task exists.
+13. **HTTP stall — FIXED + regression-tested.** Per-connection hard
+    stall timeout (default 10 s, no bytes → drop + reclaim the range
+    regardless of pool state), sliced 500 ms I/O, per-chunk retry
+    budget (default 10) with exponential backoff, fatal-vs-retry
+    outcome split (404/410/416 fatal; 429/5xx/stall/early-close
+    retry), worker supervision that only spawns while claimable work
+    exists, and the error surfaces on the task when the budget is
+    exhausted. `tests/stall_recovery.rs`: a Python harness hangs
+    mid-body on the first 12 large range requests of an 8 MiB file —
+    the download completes, content matches byte-for-byte, and the
+    watchdog's kill counter is > 0 (8.5 s).
+14. **ZIP panel dismiss — FIXED.** The loaded-archive header row now
+    has a «پاک کردن» (✕) control that unloads the archive and
+    restores the panel's original content.
+15. **Task persistence — FIXED.** Tasks serialize to `tasks.json`
+    next to settings.json on every change plus a 2 s periodic saver
+    (atomic tmp+rename). On launch: running tasks auto-resume (HTTP
+    from sidecars; gated by the auto-resume setting), paused stay
+    paused (progress restored from the sidecar), done/error restore
+    as-is. Unit-tested roundtrip.
+16. **Video tools — FIXED (Amir's no-bundle decision).** First video
+    task fetches yt-dlp (GitHub release asset per OS) and, on
+    Windows, a light ffmpeg essentials build into the app-data
+    `tools/` folder, with progress notes on the task; later runs
+    reuse them (tools dir first, then PATH). Extractor stderr is
+    surfaced on the task. Format + subtitles options are wired into
+    the yt-dlp arguments (`--ffmpeg-location` included).
+17. **Proxy — FIXED.** `Engine` now holds the reqwest client behind
+    an RwLock; `Settings::apply` calls `engine.apply_proxy(mode,
+    addr, bypass)` on every save — no restart. Modes: system (env
+    vars, previous behaviour), none (direct), http, socks5 (manual
+    address + no-proxy list honored via `reqwest::NoProxy`).
+
+### «هیچی ظاهری نباشه» audit (item 18) — every control, wired or removed
+
+WIRED (genuinely affects the engine):
+- Speed cap → `EngineConfig.speed_limit_bps` + a throttle in the
+  chunk writer keyed on total downloaded bytes.
+- Connections per file → `EngineConfig.max_workers`.
+- Chunk size → `EngineConfig.chunk_bytes` (0 = adaptive, clamped).
+- Retry count → `EngineConfig.max_chunk_retries`.
+- Proxy mode/address/bypass → item 17 above.
+- Video quality → yt-dlp `-f` selector (as before, now via
+  `VideoOptions`); subtitles toggle/language/embed → real yt-dlp
+  flags (`--write-subs`, `--write-auto-subs`, `--sub-langs`,
+  `--embed-subs`).
+- Torrent upload cap → librqbit `SessionOptions.ratelimits`.
+- Torrent port → `SessionOptions.listen_port_range`; DHT toggle →
+  `disable_dht`; seed-after → finished sessions stay alive.
+- SSD buffer size → `EngineConfig.ssd_flush_bytes` (the value is
+  also shown truthfully in the SSD rows).
+- Auto-revive → on HTTP error the Manager searches revive
+  candidates once and starts the best as a new task.
+- Auto-resume (startup) → gates restore auto-resume (item 15).
+- Auto-rename → `EngineConfig.auto_rename` ("name (1).ext", and a
+  candidate with a live sidecar is resumed instead).
+- Clipboard monitor → gates the item 5 watcher.
+- Notifications → completion toast + Web Notification attempt;
+  completion sound → WebAudio beep. Both fire on real
+  running→done transitions observed in polling.
+- Settings search pill → real text filter over the setting rows.
+- Detail «بررسی سلامت فایل» → real backend SHA-256 (`hash_file`
+  command), shown in the detail view; errored tasks keep the
+  revive flow.
+- Lazy killer / multi-source / dedupe / categorize / kill
+  threshold: already wired before this round, unchanged.
+
+REMOVED (engine cannot honestly support them yet):
+- HTTP/3 (QUIC) toggles — this reqwest build has no HTTP/3.
+- Bandwidth autopilot + game/online-class cap — no honest
+  game/activity detection exists.
+- The whole scheduling section (enable toggle, time window, day
+  chips, shutdown-after, pause-outside) + its settings-nav entry +
+  the header «زمان‌بندی» pill — no scheduling engine exists.
+- Battery-saver toggle, run-at-startup toggle — no OS hooks.
+- Verify-after-download toggle — no reference hash exists to
+  verify against (manual verify in the detail view is real).
+- Video output-format select (MP4/MKV/WebM) — yt-dlp merging is
+  fixed to MP4 in the engine; the select promised otherwise.
+
+TEXT FIXES: fabricated counters in feature rows ("17 connections
+replaced today", "3 links revived this week", "2 duplicates ·
+1.1 GB saved", "8.4 GB written today") were stripped; rows now
+carry truthful descriptions. Speed-card stats relabeled from
+"today" to "this session" (they are session counters).
+
+### Verification (this round)
+- Root `cargo build --release`: green; `cargo test --release`:
+  persistence unit test ok, stall-recovery integration test ok;
+  `rdm-cli help` smoke ok.
+- Frontend inline script: `node --check` ok.
+- src-tauri: NOT compiled on this VM — the GTK dev libraries
+  (gdk-3.0) are absent from this VM image and its apt is broken
+  (held packages), so `cargo check` stops in the gdk-sys build
+  script before reaching our code (pre-existing environment
+  limitation, identical on the pristine tree). The Windows GitHub
+  Actions build is the compile check for the shell.

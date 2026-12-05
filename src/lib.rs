@@ -15,6 +15,7 @@ pub mod engine;
 pub mod revive;
 pub mod settings;
 pub mod tasks;
+pub mod tools;
 pub mod torrent;
 pub mod ytdlp;
 pub mod zipview;

@@ -7,13 +7,18 @@
 //!   over a sliding window; a connection that stays far below the pack's
 //!   average gets aborted and its remaining range is reclaimed by a fresh
 //!   connection (the claimed-flag model makes the remainder reclaimable).
+//! - Stall watchdog (v2.1): every claim reads in short slices; a
+//!   connection that delivers no bytes for `stall_timeout` is dropped
+//!   and its remainder reclaimed by a fresh connection — even when the
+//!   *whole pool* stalls at once (the relative lazy-killer cannot see
+//!   that case). Transient failures retry with backoff, bounded per
+//!   chunk by `max_chunk_retries`, then surface as a task error.
 //! - Multi-source/mirror downloads: workers claim chunks from any mirror
 //!   whose probed size matches the primary file.
 //! - SSD-protection mode (`EngineConfig::ssd_mode`): large sequential
 //!   buffered writes (>= 4 MiB per flush) and no killer churn.
 
 use anyhow::{anyhow, Context, Result};
-use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
@@ -68,6 +73,24 @@ pub struct EngineConfig {
     pub kill_grace: Duration,
     /// Consecutive below-threshold checks before a kill.
     pub kill_strikes: u32,
+    /// Hard no-bytes timeout: a connection that delivers nothing for
+    /// this long is dropped and its range reclaimed, regardless of how
+    /// the rest of the pool is doing (uniform-stall rescue).
+    pub stall_timeout: Duration,
+    /// Per-chunk retry budget for transient failures (network errors,
+    /// stalls, 429/5xx, early close). Exhausting it surfaces an error.
+    pub max_chunk_retries: u32,
+    /// Worker pool size for segmented downloads.
+    pub max_workers: usize,
+    /// Fixed chunk size in bytes; 0 = adaptive (size-based formula).
+    pub chunk_bytes: u64,
+    /// Download-wide speed cap in bytes/s; 0 = unlimited.
+    pub speed_limit_bps: u64,
+    /// SSD mode: flush threshold for the in-memory write buffer.
+    pub ssd_flush_bytes: usize,
+    /// If the target file already exists (finished earlier, no resume
+    /// sidecar), download to "name (1).ext" instead of overwriting.
+    pub auto_rename: bool,
 }
 
 impl Default for EngineConfig {
@@ -79,6 +102,13 @@ impl Default for EngineConfig {
             kill_ratio: 0.10,
             kill_grace: Duration::from_secs(6),
             kill_strikes: 3,
+            stall_timeout: Duration::from_secs(10),
+            max_chunk_retries: 10,
+            max_workers: 24,
+            chunk_bytes: 0,
+            speed_limit_bps: 0,
+            ssd_flush_bytes: SSD_FLUSH_BYTES,
+            auto_rename: false,
         }
     }
 }
@@ -90,6 +120,9 @@ struct ChunkState {
     got: u64, // bytes already written inside this chunk
     #[serde(skip)]
     claimed: bool,
+    /// Consecutive failed claims (reset whenever the chunk gains bytes).
+    #[serde(skip)]
+    fails: u32,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -154,6 +187,10 @@ pub struct Progress {
     started: Instant,
     last_check: Mutex<(Instant, u64)>,
     speed: Mutex<f64>,
+    /// Speed-cap anchor: (when the window started, bytes downloaded
+    /// then). Shared by all workers of a download so the cap applies
+    /// to the whole download, not per connection.
+    throttle_anchor: Mutex<Option<(Instant, u64)>>,
 }
 
 impl Progress {
@@ -170,6 +207,7 @@ impl Progress {
             started: Instant::now(),
             last_check: Mutex::new((Instant::now(), 0)),
             speed: Mutex::new(0.0),
+            throttle_anchor: Mutex::new(None),
         })
     }
     pub fn total(&self) -> u64 {
@@ -206,7 +244,11 @@ impl Progress {
 }
 
 pub struct Engine {
-    pub client: reqwest::Client,
+    /// The live HTTP client, behind a lock so the proxy configuration
+    /// can be swapped at runtime (Settings → apply on save, no
+    /// restart). Read it through [`Engine::client`].
+    client: std::sync::RwLock<reqwest::Client>,
+    proxy: Mutex<(String, String, String)>,
 }
 
 pub fn filename_from_url(url: &str) -> String {
@@ -240,35 +282,138 @@ fn state_path(file: &Path) -> PathBuf {
     PathBuf::from(s)
 }
 
+/// True while a (possibly partial) download of `file` has a live resume
+/// sidecar — such a file is INCOMPLETE by definition, whatever its
+/// on-disk size says (the engine preallocates the full size up front).
+/// The dedupe layer uses this to never call a partial file a duplicate.
+pub fn has_resume_sidecar(file: &Path) -> bool {
+    state_path(file).exists()
+}
+
+/// Snapshot of an interrupted download from its sidecar:
+/// (total bytes, downloaded bytes, per-chunk completion fractions).
+/// Used to restore a paused task's progress display without probing.
+pub fn sidecar_progress(file: &Path) -> Option<(u64, u64, Vec<f32>)> {
+    let text = std::fs::read_to_string(state_path(file)).ok()?;
+    let st: ResumeState = serde_json::from_str(&text).ok()?;
+    let downloaded: u64 = st.chunks.iter().map(|c| c.got).sum();
+    let segments = st
+        .chunks
+        .iter()
+        .map(|c| {
+            let len = c.end + 1 - c.start;
+            if len == 0 {
+                0.0
+            } else {
+                c.got as f32 / len as f32
+            }
+        })
+        .collect();
+    Some((st.total, downloaded, segments))
+}
+
 impl Engine {
     pub fn new() -> Result<Self> {
+        // Default proxy behaviour: "system" (environment variables).
+        let client = Self::build_client("system", "", "")?;
+        Ok(Self {
+            client: std::sync::RwLock::new(client),
+            proxy: Mutex::new(("system".to_string(), String::new(), String::new())),
+        })
+    }
+
+    /// Snapshot of the current HTTP client.
+    pub fn client(&self) -> reqwest::Client {
+        self.client.read().unwrap().clone()
+    }
+
+    /// Rebuild the HTTP client with a new proxy configuration and swap
+    /// it in live (item 17: the Settings proxy used to be stored but
+    /// never applied). Modes: "none" (direct), "system" (HTTPS_PROXY
+    /// & friends from the environment — the fallback when the user has
+    /// not configured an in-app proxy), "http" / "socks5" (manual
+    /// `addr`, `bypass` = comma-separated no-proxy list). In-flight
+    /// claims keep the client they started with; new claims and new
+    /// downloads pick the new one up immediately.
+    pub fn apply_proxy(&self, mode: &str, addr: &str, bypass: &str) {
+        match Self::build_client(mode, addr, bypass) {
+            Ok(c) => {
+                *self.client.write().unwrap() = c;
+                *self.proxy.lock().unwrap() =
+                    (mode.to_string(), addr.to_string(), bypass.to_string());
+            }
+            Err(e) => {
+                crate::diag::log(&format!("apply_proxy failed: {}", e));
+            }
+        }
+    }
+
+    fn build_client(mode: &str, addr: &str, bypass: &str) -> Result<reqwest::Client> {
         let mut builder = reqwest::Client::builder()
             .user_agent("RDM/0.1 (+segmented downloader)")
-            .pool_max_idle_per_host(32);
-        // Honour proxy from environment (HTTPS_PROXY etc.), like browsers do.
-        for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-            if let Ok(p) = std::env::var(var) {
-                if !p.is_empty() {
-                    if let Ok(proxy) = reqwest::Proxy::all(&p) {
-                        builder = builder.proxy(proxy);
+            .pool_max_idle_per_host(32)
+            .connect_timeout(Duration::from_secs(15))
+            // Backstop only: the engine's own slice-based stall watchdog
+            // (default 10 s) is the primary defence; this just guarantees
+            // no single read can hang a worker forever.
+            .read_timeout(Duration::from_secs(60))
+            // Deterministic proxy handling: reqwest's built-in env
+            // detection is disabled and proxies are configured
+            // explicitly per mode below.
+            .no_proxy();
+        let no_proxy = if bypass.trim().is_empty() {
+            None
+        } else {
+            reqwest::NoProxy::from_string(bypass)
+        };
+        match mode {
+            "none" => {}
+            "http" | "socks5" => {
+                let addr = addr.trim();
+                if !addr.is_empty() {
+                    let url = if addr.contains("://") {
+                        addr.to_string()
+                    } else {
+                        format!("{}://{}", mode, addr)
+                    };
+                    let mut p = reqwest::Proxy::all(&url)
+                        .with_context(|| format!("invalid proxy address: {}", addr))?;
+                    if let Some(np) = no_proxy {
+                        p = p.no_proxy(Some(np));
                     }
-                    break;
+                    builder = builder.proxy(p);
+                }
+            }
+            _ => {
+                // "system" (and any unknown value): proxy from the
+                // environment (HTTPS_PROXY etc.), like browsers do.
+                for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+                    if let Ok(p) = std::env::var(var) {
+                        if !p.is_empty() {
+                            if let Ok(proxy) = reqwest::Proxy::all(&p) {
+                                builder = builder.proxy(proxy);
+                            }
+                            break;
+                        }
+                    }
                 }
             }
         }
-        let client = builder.build()?;
-        Ok(Self { client })
+        Ok(builder.build()?)
     }
 
     /// Probe the URL: returns (total_size, range_supported, suggested_filename)
     pub async fn probe(&self, url: &str) -> Result<(Option<u64>, bool, String)> {
-        let resp = self
-            .client
-            .get(url)
-            .header(reqwest::header::RANGE, "bytes=0-0")
-            .send()
-            .await
-            .context("probe request failed")?;
+        let resp = tokio::time::timeout(
+            Duration::from_secs(30),
+            self.client()
+                .get(url)
+                .header(reqwest::header::RANGE, "bytes=0-0")
+                .send(),
+        )
+        .await
+        .context("probe timed out")?
+        .context("probe request failed")?;
         let mut name = filename_from_url(url);
         if let Some(cd) = resp.headers().get(reqwest::header::CONTENT_DISPOSITION) {
             if let Ok(s) = cd.to_str() {
@@ -336,7 +481,30 @@ impl Engine {
         std::fs::create_dir_all(dir)?;
         let url = urls[0].as_str();
         let (total_opt, ranges, name) = self.probe(url).await?;
-        let out = dir.join(&name);
+        let mut out = dir.join(&name);
+        // Auto-rename: a finished file with the same name (and no
+        // resume sidecar — a sidecar means "resume me", same path)
+        // is kept; the new download goes to "name (1).ext" etc.
+        if cfg.auto_rename && out.exists() && !has_resume_sidecar(&out) {
+            let stem = out
+                .file_stem()
+                .map(|s| s.to_string_lossy().into_owned())
+                .unwrap_or_default();
+            let ext = out.extension().map(|s| s.to_string_lossy().into_owned());
+            for n in 1..1000u32 {
+                let cand_name = match &ext {
+                    Some(e) => format!("{} ({}).{}", stem, n, e),
+                    None => format!("{} ({})", stem, n),
+                };
+                let cand = dir.join(cand_name);
+                // A candidate with a live sidecar is a resumable
+                // earlier attempt of this same download — take it.
+                if !cand.exists() || has_resume_sidecar(&cand) {
+                    out = cand;
+                    break;
+                }
+            }
+        }
         let total = total_opt.unwrap_or(0);
         progress.total.store(total, Ordering::Relaxed);
 
@@ -366,7 +534,9 @@ impl Engine {
 
         // Build or resume chunk map.
         let sp = state_path(&out);
-        let chunk_size = if cfg.ssd_mode {
+        let chunk_size = if cfg.chunk_bytes > 0 {
+            cfg.chunk_bytes.clamp(64 * 1024, 64 * 1024 * 1024)
+        } else if cfg.ssd_mode {
             (total / 32).clamp(1024 * 1024, 16 * 1024 * 1024)
         } else {
             (total / 64).clamp(256 * 1024, 4 * 1024 * 1024)
@@ -390,6 +560,7 @@ impl Engine {
                     end,
                     got: 0,
                     claimed: false,
+                    fails: 0,
                 });
                 start = end + 1;
             }
@@ -421,8 +592,16 @@ impl Engine {
                 .collect();
             *progress.segments.lock().unwrap() = snap;
         }
-        let target_workers = Arc::new(AtomicUsize::new(8));
-        let max_workers = 24usize;
+        // Fast start (v2.1): open with the full worker count right away
+        // — the old 8 -> 24 ramp over ~12 s made every download feel
+        // slow to "get going" even when the link was fast. Workers that
+        // find no claimable chunk exit immediately, so overshooting on
+        // small files costs nothing.
+        let max_workers = cfg.max_workers.clamp(1, 64);
+        let n_chunks = chunks.lock().unwrap().len();
+        let target_workers = Arc::new(AtomicUsize::new(
+            max_workers.min(n_chunks.max(1)).max(1),
+        ));
         let conns: ConnRegistry = Arc::new(Mutex::new(HashMap::new()));
         let next_conn = Arc::new(AtomicU64::new(1));
         let claim_counter = Arc::new(AtomicUsize::new(0));
@@ -466,27 +645,8 @@ impl Engine {
             });
         }
 
-        // Adaptive controller: grow workers while it helps.
-        {
-            let target = target_workers.clone();
-            let prog = progress.clone();
-            let pause_c = pause.clone();
-            tokio::spawn(async move {
-                let mut last_speed = 0.0f64;
-                loop {
-                    tokio::time::sleep(std::time::Duration::from_secs(3)).await;
-                    if pause_c.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let cur = prog.speed_bps();
-                    let w = target.load(Ordering::Relaxed);
-                    if cur >= last_speed * 0.9 && w < max_workers {
-                        target.store(w + 4, Ordering::Relaxed);
-                    }
-                    last_speed = cur;
-                }
-            });
-        }
+        // (The adaptive ramp controller is gone: the pool now starts at
+        // full size — see the fast-start note above.)
 
         // Lazy-connection killer: sample every connection once a second;
         // a connection whose windowed rate stays below max(floor,
@@ -567,18 +727,27 @@ impl Engine {
             });
         }
 
-        // Worker pool supervisor.
+        // Worker pool supervisor. Also acts as the pool watchdog: while
+        // unclaimed work remains and the pool has shrunk below target
+        // (workers exit when they momentarily find no claim), it tops
+        // the pool back up — a download can no longer sit forever with
+        // queued chunks and zero active workers.
         let active = Arc::new(AtomicUsize::new(0));
         let mut handles = Vec::new();
         loop {
             let want = target_workers.load(Ordering::Relaxed);
             let have = active.load(Ordering::Relaxed);
-            if have < want && !pause.load(Ordering::Relaxed) {
+            let claimable = {
+                let ch = chunks.lock().unwrap();
+                ch.iter()
+                    .any(|c| !c.claimed && c.got < c.end - c.start + 1)
+            };
+            if have < want && claimable && !pause.load(Ordering::Relaxed) {
                 for _ in have..want {
                     active.fetch_add(1, Ordering::Relaxed);
                     progress.workers.store(active.load(Ordering::Relaxed), Ordering::Relaxed);
                     let (c, f, ch, pg, pf, ac) = (
-                        self.client.clone(),
+                        self.client(),
                         file.clone(),
                         chunks.clone(),
                         progress.clone(),
@@ -641,10 +810,37 @@ impl Engine {
         progress: Arc<Progress>,
         pause: Arc<AtomicBool>,
     ) -> Result<()> {
-        let mut resp = self.client.get(url).send().await?;
+        let mut resp = self.client().get(url).send().await?;
         let mut file = File::create(out)?;
         let mut got = 0u64;
-        while let Some(chunk) = resp.chunk().await? {
+        let stall = EngineConfig::default().stall_timeout;
+        let mut last_progress = Instant::now();
+        loop {
+            // Sliced reads: pause lands promptly and a silent server
+            // surfaces as an error instead of an eternal hang (a
+            // single-stream download cannot resume, so there is no
+            // retry here — but it must not freeze).
+            let item = match tokio::time::timeout(IO_SLICE, resp.chunk()).await {
+                Ok(v) => v,
+                Err(_) => {
+                    if pause.load(Ordering::Relaxed) {
+                        *progress.status.lock().unwrap() = Status::Paused;
+                        return Ok(());
+                    }
+                    if last_progress.elapsed() > stall {
+                        anyhow::bail!(
+                            "connection stalled (no bytes for {}s)",
+                            stall.as_secs()
+                        );
+                    }
+                    continue;
+                }
+            };
+            let chunk = match item? {
+                Some(c) => c,
+                None => break,
+            };
+            last_progress = Instant::now();
             if pause.load(Ordering::Relaxed) {
                 *progress.status.lock().unwrap() = Status::Paused;
                 return Ok(());
@@ -717,6 +913,10 @@ async fn worker(
             .unwrap()
             .insert(conn_id, conn.clone());
 
+        let got_before = {
+            let ch = chunks.lock().unwrap();
+            ch.get(idx).map(|c| c.got).unwrap_or(0)
+        };
         let outcome = run_claim(
             &client,
             &url,
@@ -728,18 +928,67 @@ async fn worker(
             &progress,
             &pause,
             &conn,
-            ctx.cfg.ssd_mode,
+            ctx.cfg,
         )
         .await;
 
         ctx.conns.lock().unwrap().remove(&conn_id);
+        let got_now = {
+            let ch = chunks.lock().unwrap();
+            ch.get(idx).map(|c| c.got).unwrap_or(0)
+        };
+        let progressed = got_now > got_before;
         match outcome {
-            ClaimOutcome::Done | ClaimOutcome::Killed => {
+            ClaimOutcome::Done => {
+                // Stream ended. If the chunk is still incomplete and
+                // this claim gained nothing, the server is closing early
+                // on us — count it, so we cannot spin forever.
+                let complete = {
+                    let ch = chunks.lock().unwrap();
+                    ch.get(idx)
+                        .map(|c| c.got >= c.end - c.start + 1)
+                        .unwrap_or(true)
+                };
+                if complete || progressed {
+                    set_fails(&chunks, idx, 0);
+                    continue;
+                }
+                if bump_fails(&chunks, idx) > ctx.cfg.max_chunk_retries {
+                    *progress.error.lock().unwrap() = Some(
+                        "server keeps closing the connection early".to_string(),
+                    );
+                    return;
+                }
+                if !sleep_unless_paused(&pause, backoff_for(get_fails(&chunks, idx))).await {
+                    return;
+                }
+            }
+            ClaimOutcome::Killed => {
                 // Killed: remainder already un-claimed; loop so this (or a
                 // respawned) worker reclaims it with a fresh connection.
+                if progressed {
+                    set_fails(&chunks, idx, 0);
+                }
                 continue;
             }
             ClaimOutcome::Paused => return,
+            ClaimOutcome::Retry(e) => {
+                if progressed {
+                    set_fails(&chunks, idx, 0);
+                    continue;
+                }
+                let fails = bump_fails(&chunks, idx);
+                if fails > ctx.cfg.max_chunk_retries {
+                    *progress.error.lock().unwrap() = Some(format!(
+                        "download failed after {} retries: {}",
+                        fails, e
+                    ));
+                    return;
+                }
+                if !sleep_unless_paused(&pause, backoff_for(fails)).await {
+                    return;
+                }
+            }
             ClaimOutcome::Fatal(e) => {
                 *progress.error.lock().unwrap() = Some(e);
                 return;
@@ -749,15 +998,103 @@ async fn worker(
 }
 
 enum ClaimOutcome {
+    /// Stream ended (chunk may still be incomplete on an early close —
+    /// the worker judges by whether bytes were gained).
     Done,
+    /// Aborted by the lazy-killer monitor; remainder already un-claimed.
     Killed,
     Paused,
+    /// Transient failure (network error, stall timeout, 429/5xx):
+    /// un-claimed, eligible for a bounded retry with backoff.
+    Retry(String),
+    /// Non-retryable failure (404/410/416, disk errors): surface now.
     Fatal(String),
 }
+
+fn get_fails(chunks: &Arc<Mutex<Vec<ChunkState>>>, idx: usize) -> u32 {
+    let ch = chunks.lock().unwrap();
+    ch.get(idx).map(|c| c.fails).unwrap_or(0)
+}
+
+fn set_fails(chunks: &Arc<Mutex<Vec<ChunkState>>>, idx: usize, v: u32) {
+    let mut ch = chunks.lock().unwrap();
+    if let Some(c) = ch.get_mut(idx) {
+        c.fails = v;
+    }
+}
+
+fn bump_fails(chunks: &Arc<Mutex<Vec<ChunkState>>>, idx: usize) -> u32 {
+    let mut ch = chunks.lock().unwrap();
+    if let Some(c) = ch.get_mut(idx) {
+        c.fails += 1;
+        c.fails
+    } else {
+        0
+    }
+}
+
+/// Exponential backoff for chunk retries: 0.5 s, 1 s, 2 s, 4 s, capped 8 s.
+fn backoff_for(fails: u32) -> Duration {
+    let shift = fails.saturating_sub(1).min(4);
+    Duration::from_millis(500u64 << shift).min(Duration::from_secs(8))
+}
+
+/// Download-wide speed cap: sleeps until the bytes downloaded so far
+/// are back on schedule for `cap_bps`. Returns false when paused
+/// (the caller then exits as Paused).
+async fn throttle(progress: &Arc<Progress>, cap_bps: u64, pause: &Arc<AtomicBool>) -> bool {
+    if cap_bps == 0 {
+        return true;
+    }
+    loop {
+        let wait = {
+            let mut anchor = progress.throttle_anchor.lock().unwrap();
+            let now = Instant::now();
+            let cur = progress.downloaded.load(Ordering::Relaxed);
+            let (t0, b0) = *anchor.get_or_insert((now, cur));
+            let elapsed = now.duration_since(t0).as_secs_f64();
+            let ahead = cur.saturating_sub(b0) as f64 - elapsed * cap_bps as f64;
+            if ahead <= 0.0 {
+                return true;
+            }
+            Duration::from_secs_f64(ahead / cap_bps as f64).min(Duration::from_millis(250))
+        };
+        if !sleep_unless_paused(pause, wait).await {
+            return false;
+        }
+    }
+}
+
+/// Sleep in short slices so a pause request lands promptly even while a
+/// worker is backing off. Returns false when the worker should exit.
+async fn sleep_unless_paused(pause: &Arc<AtomicBool>, total: Duration) -> bool {
+    let step = Duration::from_millis(150);
+    let mut left = total;
+    while left > Duration::ZERO {
+        if pause.load(Ordering::Relaxed) {
+            return false;
+        }
+        let s = step.min(left);
+        tokio::time::sleep(s).await;
+        left -= s;
+    }
+    !pause.load(Ordering::Relaxed)
+}
+
+/// How often a blocked read/send is interrupted to re-check the pause
+/// and abort flags — this is what makes pause (and kills) land within
+/// ~half a second instead of whenever the server feels like answering.
+const IO_SLICE: Duration = Duration::from_millis(500);
 
 /// Fetch one claimed byte range [from, to] and write it positionally.
 /// Updates the chunk's `got` only for bytes actually flushed to disk, so a
 /// killed/paused claim leaves an accurate, reclaimable remainder.
+///
+/// Stall watchdog: both the response wait and every body read run in
+/// `IO_SLICE` slices. If no bytes arrive for `cfg.stall_timeout`, the
+/// connection is dropped and the claim returns `Retry` — regardless of
+/// whether the rest of the pool is healthy (the uniform-stall case that
+/// used to freeze downloads forever).
 #[allow(clippy::too_many_arguments)]
 async fn run_claim(
     client: &reqwest::Client,
@@ -770,96 +1107,178 @@ async fn run_claim(
     progress: &Arc<Progress>,
     pause: &Arc<AtomicBool>,
     conn: &Arc<ConnInfo>,
-    ssd_mode: bool,
+    cfg: EngineConfig,
 ) -> ClaimOutcome {
-    let resp = client
+    // — Response wait, sliced so pause/abort/stall all land promptly. —
+    let send_fut = client
         .get(url)
         .header(reqwest::header::RANGE, format!("bytes={}-{}", from, to))
-        .send()
-        .await;
-    let mut resp = match resp {
-        Ok(r) if r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
-        Ok(r) => {
-            unclaim(chunks, idx);
-            return ClaimOutcome::Fatal(format!("range request returned {}", r.status()));
-        }
-        Err(e) => {
-            unclaim(chunks, idx);
-            return ClaimOutcome::Fatal(format!("request failed: {}", e));
+        .send();
+    tokio::pin!(send_fut);
+    let wait_start = Instant::now();
+    let mut resp = loop {
+        match tokio::time::timeout(IO_SLICE, &mut send_fut).await {
+            Ok(Ok(r)) => break r,
+            Ok(Err(e)) => {
+                unclaim(chunks, idx);
+                return ClaimOutcome::Retry(format!("request failed: {}", e));
+            }
+            Err(_) => {
+                if pause.load(Ordering::Relaxed) {
+                    unclaim(chunks, idx);
+                    return ClaimOutcome::Paused;
+                }
+                if conn.abort.load(Ordering::Relaxed) {
+                    unclaim(chunks, idx);
+                    return ClaimOutcome::Killed;
+                }
+                if wait_start.elapsed() > cfg.stall_timeout.max(Duration::from_secs(5)) {
+                    unclaim(chunks, idx);
+                    progress.lazy_kills.fetch_add(1, Ordering::Relaxed);
+                    return ClaimOutcome::Retry(
+                        "server did not answer the range request in time".to_string(),
+                    );
+                }
+            }
         }
     };
+    match resp.status() {
+        reqwest::StatusCode::PARTIAL_CONTENT => {}
+        s if s == reqwest::StatusCode::NOT_FOUND
+            || s == reqwest::StatusCode::GONE
+            || s == reqwest::StatusCode::RANGE_NOT_SATISFIABLE =>
+        {
+            unclaim(chunks, idx);
+            return ClaimOutcome::Fatal(format!("range request returned {}", s));
+        }
+        s => {
+            unclaim(chunks, idx);
+            return ClaimOutcome::Retry(format!("range request returned {}", s));
+        }
+    }
 
     let mut flushed = from; // next byte offset not yet on disk
     let mut buf: Vec<u8> = Vec::new(); // SSD-mode write buffer
     let mut buf_start = from;
-    let mut stream_err: Option<String> = None;
+    let mut last_progress = Instant::now();
 
-    while let Some(item) = resp.chunk().await.transpose() {
-        match item {
-            Ok(bytes) => {
-                conn.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+    // — Body read loop, sliced the same way. —
+    loop {
+        let item = match tokio::time::timeout(IO_SLICE, resp.chunk()).await {
+            Ok(v) => v,
+            Err(_) => {
+                // No data this slice. Pause and killer verdicts first,
+                // then the hard stall timeout.
                 if pause.load(Ordering::Relaxed) {
                     let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
                     unclaim(chunks, idx);
                     return ClaimOutcome::Paused;
                 }
                 if conn.abort.load(Ordering::Relaxed) {
-                    // Lazy-killer verdict: flush what we have (it is valid,
-                    // sequential data), then drop the connection. The
-                    // remainder stays un-claimed for a fresh connection.
                     let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
                     unclaim(chunks, idx);
                     return ClaimOutcome::Killed;
                 }
-                if ssd_mode {
-                    if buf.is_empty() {
-                        buf_start = flushed;
-                    }
-                    buf.extend_from_slice(&bytes);
-                    if buf.len() >= SSD_FLUSH_BYTES {
-                        match flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
-                            Ok(f) => {
-                                flushed = f;
-                                buf_start = flushed;
-                            }
-                            Err(e) => {
-                                stream_err = Some(e);
-                                break;
-                            }
-                        }
-                    }
-                } else {
-                    // Write straight through at the running offset.
-                    if write_at(file, &bytes, flushed).is_err() {
-                        stream_err = Some("disk write failed".to_string());
-                        break;
-                    }
-                    let n = bytes.len() as u64;
-                    progress.downloaded.fetch_add(n, Ordering::Relaxed);
-                    flushed += n;
-                    let mut ch = chunks.lock().unwrap();
-                    if let Some(c) = ch.get_mut(idx) {
-                        c.got = flushed - c.start;
-                    }
+                if last_progress.elapsed() > cfg.stall_timeout {
+                    let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
+                    unclaim(chunks, idx);
+                    progress.lazy_kills.fetch_add(1, Ordering::Relaxed);
+                    return ClaimOutcome::Retry(format!(
+                        "connection stalled (no bytes for {}s)",
+                        cfg.stall_timeout.as_secs()
+                    ));
+                }
+                continue;
+            }
+        };
+        let bytes = match item {
+            Ok(Some(b)) => b,
+            Ok(None) => break, // stream ended
+            Err(e) => {
+                let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
+                unclaim(chunks, idx);
+                return ClaimOutcome::Retry(format!("stream error: {}", e));
+            }
+        };
+        last_progress = Instant::now();
+        conn.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
+        if pause.load(Ordering::Relaxed) {
+            // Bytes already arrived are still valid sequential data —
+            // flush them before honouring the pause.
+            if cfg.ssd_mode {
+                if buf.is_empty() {
+                    buf_start = flushed;
+                }
+                buf.extend_from_slice(&bytes);
+            } else if write_at(file, &bytes, flushed).is_ok() {
+                let n = bytes.len() as u64;
+                progress.downloaded.fetch_add(n, Ordering::Relaxed);
+                flushed += n;
+                let mut ch = chunks.lock().unwrap();
+                if let Some(c) = ch.get_mut(idx) {
+                    c.got = flushed - c.start;
                 }
             }
-            Err(e) => {
-                stream_err = Some(format!("stream error: {}", e));
-                break;
+            let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
+            unclaim(chunks, idx);
+            return ClaimOutcome::Paused;
+        }
+        if conn.abort.load(Ordering::Relaxed) {
+            // Lazy-killer verdict: flush what we have (it is valid,
+            // sequential data), then drop the connection. The
+            // remainder stays un-claimed for a fresh connection.
+            let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
+            unclaim(chunks, idx);
+            return ClaimOutcome::Killed;
+        }
+        if cfg.ssd_mode {
+            if buf.is_empty() {
+                buf_start = flushed;
+            }
+            buf.extend_from_slice(&bytes);
+            if buf.len() >= cfg.ssd_flush_bytes.max(1) {
+                match flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
+                    Ok(f) => {
+                        flushed = f;
+                        buf_start = flushed;
+                    }
+                    Err(e) => {
+                        unclaim(chunks, idx);
+                        return ClaimOutcome::Fatal(e);
+                    }
+                }
+                if !throttle(progress, cfg.speed_limit_bps, pause).await {
+                    unclaim(chunks, idx);
+                    return ClaimOutcome::Paused;
+                }
+            }
+        } else {
+            // Write straight through at the running offset.
+            if write_at(file, &bytes, flushed).is_err() {
+                unclaim(chunks, idx);
+                return ClaimOutcome::Fatal("disk write failed".to_string());
+            }
+            let n = bytes.len() as u64;
+            progress.downloaded.fetch_add(n, Ordering::Relaxed);
+            flushed += n;
+            {
+                let mut ch = chunks.lock().unwrap();
+                if let Some(c) = ch.get_mut(idx) {
+                    c.got = flushed - c.start;
+                }
+            }
+            if !throttle(progress, cfg.speed_limit_bps, pause).await {
+                unclaim(chunks, idx);
+                return ClaimOutcome::Paused;
             }
         }
     }
-    if stream_err.is_none() {
-        if let Err(e) = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
-            stream_err = Some(e);
-        }
-    }
-    if let Some(e) = stream_err {
+    if let Err(e) = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
         unclaim(chunks, idx);
         return ClaimOutcome::Fatal(e);
     }
-    // Claim fully written (or stream ended): if the server closed early,
-    // un-claim so the remainder is retried instead of looping forever.
+    // Stream ended: if the server closed early, un-claim so the
+    // remainder is retried instead of looping forever.
     let remaining = {
         let ch = chunks.lock().unwrap();
         ch.get(idx)

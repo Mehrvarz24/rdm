@@ -57,10 +57,16 @@ async fn cli_download(
             // still on disk, keep the existing copy.
             let mut index = dedupe::DedupeIndex::open_default();
             if let Ok((size, _, _)) = engine.probe(url).await {
-                if let dedupe::Verdict::Duplicate { path, .. } =
+                if let dedupe::Verdict::Duplicate { path, sha256 } =
                     index.check_url(Some(url), size)
                 {
-                    if path.exists() {
+                    // Item 1: a file with a live resume sidecar is a
+                    // partial download, never a duplicate — and the
+                    // verdict only counts after hash verification.
+                    if path.exists()
+                        && !rdm::engine::has_resume_sidecar(&path)
+                        && dedupe::hash_file(&path).map(|h| h == sha256).unwrap_or(false)
+                    {
                         println!(
                             "Already downloaded (duplicate): {}",
                             path.display()
@@ -153,7 +159,19 @@ async fn cli_download(
                     tokio::time::sleep(std::time::Duration::from_millis(300)).await;
                 }
             });
-            match ytdlp::download(url, dir, quality, vp).await {
+            let vopts = ytdlp::VideoOptions {
+                format: quality.to_string(),
+                ..Default::default()
+            };
+            match ytdlp::download(
+                url,
+                dir,
+                &vopts,
+                Arc::new(AtomicBool::new(false)),
+                vp,
+            )
+            .await
+            {
                 Ok(path) => {
                     let _ = printer.await;
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);

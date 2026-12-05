@@ -1,9 +1,24 @@
 //! Task manager shared by the GUI and (indirectly) the CLI: unified state
 //! for HTTP / video / torrent downloads, link classification, categorizing.
+//!
+//! v2.1 changes:
+//! - **Persistence (item 15):** tasks are saved to `tasks.json` next to
+//!   settings on every change (plus a periodic saver) and restored on
+//!   launch; tasks that were running auto-resume (HTTP resumes from its
+//!   `.rdm.json` sidecar), paused stay paused, done stay done.
+//! - **Torrent lifecycle (items 7+8):** the Manager owns the librqbit
+//!   job — pause/resume/remove act on the live session, and real stats
+//!   (speed, peers, pieces) are polled into the task state.
+//! - **Dedupe verdict (item 1):** a "duplicate" only completes a task
+//!   after the existing file is hash-verified AND has no live resume
+//!   sidecar; size alone never completes anything.
+//! - ZIP children carry `parent`/`entry` so the UI can group them and
+//!   never create duplicates for the same entry.
 
 use crate::engine::{Engine, EngineConfig, Progress, Status};
-use crate::torrent::TorrentProgress;
-use crate::ytdlp::VideoProgress;
+use crate::torrent::{TorrentJob, TorrentOpts, TorrentProgress};
+use crate::ytdlp::{VideoOptions, VideoProgress};
+use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -22,6 +37,13 @@ impl Kind {
             Kind::Http => "HTTP",
             Kind::Video => "Video",
             Kind::Torrent => "Torrent",
+        }
+    }
+    fn from_label(s: &str) -> Kind {
+        match s {
+            "Video" => Kind::Video,
+            "Torrent" => Kind::Torrent,
+            _ => Kind::Http,
         }
     }
 }
@@ -69,6 +91,8 @@ pub struct TaskState {
     pub lazy_kills: AtomicUsize,
     /// Informational note (e.g. dedupe verdicts), shown in the GUI.
     pub note: Mutex<Option<String>>,
+    /// Connected peers (torrent only).
+    pub peers: AtomicUsize,
 }
 
 impl TaskState {
@@ -86,6 +110,7 @@ impl TaskState {
             mirrors_used: AtomicUsize::new(1),
             lazy_kills: AtomicUsize::new(0),
             note: Mutex::new(None),
+            peers: AtomicUsize::new(0),
         })
     }
     pub fn pct(&self) -> f64 {
@@ -108,6 +133,47 @@ pub struct Task {
     pub mirrors: Vec<String>,
     pub state: Arc<TaskState>,
     pub pause: Arc<AtomicBool>,
+    /// Parent archive task id (selective-ZIP children only).
+    pub parent: Option<u64>,
+    /// Archive entry name (selective-ZIP children only).
+    pub entry: Option<String>,
+    /// Live torrent job owned by the Manager (torrent tasks only).
+    pub torrent_job: Mutex<Option<Arc<TorrentJob>>>,
+    /// Set by remove(): background loops must stop touching this task.
+    pub removed: Arc<AtomicBool>,
+    /// A run() future is currently active for this task.
+    pub running: Arc<AtomicBool>,
+    /// Auto-revive was already attempted for this task.
+    pub revived: Arc<AtomicBool>,
+}
+
+impl Task {
+    fn new(
+        id: u64,
+        kind: Kind,
+        url: &str,
+        dir: PathBuf,
+        quality: &str,
+        mirrors: Vec<String>,
+        name: String,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            id,
+            kind,
+            url: url.to_string(),
+            dir,
+            quality: quality.to_string(),
+            mirrors,
+            state: TaskState::new(name),
+            pause: Arc::new(AtomicBool::new(false)),
+            parent: None,
+            entry: None,
+            torrent_job: Mutex::new(None),
+            removed: Arc::new(AtomicBool::new(false)),
+            running: Arc::new(AtomicBool::new(false)),
+            revived: Arc::new(AtomicBool::new(false)),
+        })
+    }
 }
 
 pub struct Manager {
@@ -122,6 +188,18 @@ pub struct Manager {
     pub dedupe: Arc<AtomicBool>,
     /// GUI settings toggle: allow mirror URLs to be used.
     pub multi_source: Arc<AtomicBool>,
+    /// Video options (format/subtitles) applied to new video tasks.
+    pub video_opts: Arc<Mutex<VideoOptions>>,
+    /// Torrent session options applied to new torrent tasks.
+    pub torrent_opts: Arc<Mutex<TorrentOpts>>,
+    /// Keep seeding finished torrents instead of stopping the session.
+    pub seed_after: Arc<AtomicBool>,
+    /// Restored tasks that were running resume automatically.
+    pub auto_resume: Arc<AtomicBool>,
+    /// On HTTP failure, search for a replacement copy automatically.
+    pub auto_revive: Arc<AtomicBool>,
+    /// Where tasks.json lives (set by enable_persistence).
+    persist_path: Mutex<Option<PathBuf>>,
 }
 
 pub fn category_for(path: &Path) -> Option<&'static str> {
@@ -156,6 +234,30 @@ pub fn categorize_file(path: &Path) -> PathBuf {
     path.to_path_buf()
 }
 
+// ---------------------------------------------------------------------
+// Persistence (item 15)
+// ---------------------------------------------------------------------
+
+#[derive(Serialize, Deserialize)]
+struct SavedTask {
+    id: u64,
+    kind: String,
+    url: String,
+    dir: String,
+    quality: String,
+    mirrors: Vec<String>,
+    name: String,
+    /// running | paused | done | error
+    status: String,
+    path: Option<String>,
+    total: u64,
+    downloaded: u64,
+    parent: Option<u64>,
+    entry: Option<String>,
+    note: Option<String>,
+    error: Option<String>,
+}
+
 impl Manager {
     pub fn new(rt: Handle) -> Arc<Self> {
         Arc::new(Self {
@@ -167,6 +269,12 @@ impl Manager {
             config: Arc::new(Mutex::new(EngineConfig::default())),
             dedupe: Arc::new(AtomicBool::new(true)),
             multi_source: Arc::new(AtomicBool::new(true)),
+            video_opts: Arc::new(Mutex::new(VideoOptions::default())),
+            torrent_opts: Arc::new(Mutex::new(TorrentOpts::default())),
+            seed_after: Arc::new(AtomicBool::new(false)),
+            auto_resume: Arc::new(AtomicBool::new(true)),
+            auto_revive: Arc::new(AtomicBool::new(false)),
+            persist_path: Mutex::new(None),
         })
     }
 
@@ -176,6 +284,155 @@ impl Manager {
 
     pub fn handle(&self) -> Handle {
         self.rt.clone()
+    }
+
+    /// Turn on task persistence at `path` (tasks.json next to
+    /// settings.json) and start the periodic saver.
+    pub fn enable_persistence(self: &Arc<Self>, path: PathBuf) {
+        *self.persist_path.lock().unwrap() = Some(path);
+        self.save_now();
+        let mgr = self.clone();
+        self.rt.spawn(async move {
+            loop {
+                tokio::time::sleep(std::time::Duration::from_secs(2)).await;
+                mgr.save_now();
+            }
+        });
+    }
+
+    /// Write the current task list to tasks.json (no-op when disabled).
+    pub fn save_now(&self) {
+        let path = match self.persist_path.lock().unwrap().clone() {
+            Some(p) => p,
+            None => return,
+        };
+        let saved: Vec<SavedTask> = {
+            let tasks = self.tasks.lock().unwrap();
+            tasks
+                .iter()
+                .filter(|t| !t.removed.load(Ordering::Relaxed))
+                .map(|t| {
+                    let st = &t.state;
+                    let status = match *st.status.lock().unwrap() {
+                        Status::Done => "done",
+                        Status::Paused => "paused",
+                        Status::Error => "error",
+                        Status::Running => "running",
+                    };
+                    SavedTask {
+                        id: t.id,
+                        kind: t.kind.label().to_string(),
+                        url: t.url.clone(),
+                        dir: t.dir.display().to_string(),
+                        quality: t.quality.clone(),
+                        mirrors: t.mirrors.clone(),
+                        name: st.name.lock().unwrap().clone(),
+                        status: status.to_string(),
+                        path: st
+                            .path
+                            .lock()
+                            .unwrap()
+                            .as_ref()
+                            .map(|p| p.display().to_string()),
+                        total: st.total.load(Ordering::Relaxed),
+                        downloaded: st.downloaded.load(Ordering::Relaxed),
+                        parent: t.parent,
+                        entry: t.entry.clone(),
+                        note: st.note.lock().unwrap().clone(),
+                        error: st.error.lock().unwrap().clone(),
+                    }
+                })
+                .collect()
+        };
+        if let Ok(text) = serde_json::to_string_pretty(&saved) {
+            if let Some(parent) = path.parent() {
+                let _ = std::fs::create_dir_all(parent);
+            }
+            let tmp = path.with_extension("json.tmp");
+            if std::fs::write(&tmp, text).is_ok() {
+                let _ = std::fs::rename(&tmp, &path);
+            }
+        }
+    }
+
+    /// Restore tasks from a tasks.json written by a previous run.
+    /// Running tasks auto-resume (unless the auto-resume setting is
+    /// off); paused stay paused; done/error restore as-is.
+    pub fn restore_from(self: &Arc<Self>, path: &Path) {
+        let text = match std::fs::read_to_string(path) {
+            Ok(t) => t,
+            Err(_) => return,
+        };
+        let saved: Vec<SavedTask> = match serde_json::from_str(&text) {
+            Ok(v) => v,
+            Err(_) => return,
+        };
+        let mut to_run: Vec<Arc<Task>> = Vec::new();
+        for s in saved {
+            let kind = Kind::from_label(&s.kind);
+            let mut task = Task::new(
+                s.id,
+                kind,
+                &s.url,
+                PathBuf::from(&s.dir),
+                &s.quality,
+                s.mirrors,
+                s.name,
+            );
+            Arc::get_mut(&mut task).unwrap().parent = s.parent;
+            Arc::get_mut(&mut task).unwrap().entry = s.entry;
+            let st = &task.state;
+            st.total.store(s.total, Ordering::Relaxed);
+            st.downloaded.store(s.downloaded, Ordering::Relaxed);
+            if let Some(p) = &s.path {
+                *st.path.lock().unwrap() = Some(PathBuf::from(p));
+            }
+            if let Some(n) = &s.note {
+                *st.note.lock().unwrap() = Some(n.clone());
+            }
+            self.next_id
+                .fetch_max(s.id + 1, Ordering::Relaxed);
+            match s.status.as_str() {
+                "done" => {
+                    *st.status.lock().unwrap() = Status::Done;
+                }
+                "error" => {
+                    *st.status.lock().unwrap() = Status::Error;
+                    *st.error.lock().unwrap() = s.error.clone();
+                }
+                "paused" => {
+                    task.pause.store(true, Ordering::Relaxed);
+                    *st.status.lock().unwrap() = Status::Paused;
+                    // Show real on-disk progress for paused HTTP tasks.
+                    if kind == Kind::Http {
+                        let file = task
+                            .dir
+                            .join(crate::engine::filename_from_url(&task.url));
+                        if let Some((total, got, segs)) =
+                            crate::engine::sidecar_progress(&file)
+                        {
+                            st.total.store(total, Ordering::Relaxed);
+                            st.downloaded.store(got, Ordering::Relaxed);
+                            *st.segments.lock().unwrap() = segs;
+                        }
+                    }
+                }
+                _ => {
+                    // Was running when the app closed.
+                    if self.auto_resume.load(Ordering::Relaxed) {
+                        to_run.push(task.clone());
+                    } else {
+                        task.pause.store(true, Ordering::Relaxed);
+                        *st.status.lock().unwrap() = Status::Paused;
+                    }
+                }
+            }
+            self.tasks.lock().unwrap().push(task);
+        }
+        for t in to_run {
+            self.run(t);
+        }
+        self.save_now();
     }
 
     pub fn add(self: &Arc<Self>, url: &str, kind: Kind, dir: PathBuf, quality: &str) -> Arc<Task> {
@@ -195,229 +452,167 @@ impl Manager {
             Kind::Video => url.to_string(),
             Kind::Torrent => "torrent".to_string(),
         };
-        let task = Arc::new(Task {
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
+        let task = Task::new(
+            self.next_id.fetch_add(1, Ordering::Relaxed),
             kind,
-            url: url.to_string(),
+            url,
             dir,
-            quality: quality.to_string(),
+            quality,
             mirrors,
-            state: TaskState::new(name),
-            pause: Arc::new(AtomicBool::new(false)),
-        });
+            name,
+        );
         self.tasks.lock().unwrap().push(task.clone());
         self.run(task.clone());
+        self.save_now();
         task
     }
 
     /// Register an already-finished local file as a completed task
     /// (used for selective ZIP extraction results).
     pub fn note_task(self: &Arc<Self>, name: String, path: PathBuf, dir: PathBuf) -> Arc<Task> {
+        self.note_task_inner(name, path, dir, None, None, "")
+    }
+
+    /// Register a selective-ZIP child under its parent archive task.
+    /// The archive URL is kept on the task so children stay deduped
+    /// even when the archive itself was never added as a task.
+    pub fn note_task_child(
+        self: &Arc<Self>,
+        name: String,
+        path: PathBuf,
+        dir: PathBuf,
+        parent: u64,
+        entry: String,
+        archive_url: &str,
+    ) -> Arc<Task> {
+        self.note_task_inner(name, path, dir, Some(parent), Some(entry), archive_url)
+    }
+
+    fn note_task_inner(
+        self: &Arc<Self>,
+        name: String,
+        path: PathBuf,
+        dir: PathBuf,
+        parent: Option<u64>,
+        entry: Option<String>,
+        url: &str,
+    ) -> Arc<Task> {
         let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-        let task = Arc::new(Task {
-            id: self.next_id.fetch_add(1, Ordering::Relaxed),
-            kind: Kind::Http,
-            url: String::new(),
+        let mut task = Task::new(
+            self.next_id.fetch_add(1, Ordering::Relaxed),
+            Kind::Http,
+            url,
             dir,
-            quality: String::new(),
-            mirrors: Vec::new(),
-            state: TaskState::new(name),
-            pause: Arc::new(AtomicBool::new(false)),
-        });
+            "",
+            Vec::new(),
+            name,
+        );
+        Arc::get_mut(&mut task).unwrap().parent = parent;
+        Arc::get_mut(&mut task).unwrap().entry = entry;
         task.state.total.store(size, Ordering::Relaxed);
         task.state.downloaded.store(size, Ordering::Relaxed);
         *task.state.status.lock().unwrap() = Status::Done;
         *task.state.path.lock().unwrap() = Some(path);
         self.tasks.lock().unwrap().push(task.clone());
+        self.save_now();
         task
+    }
+
+    /// Find an existing selective-ZIP child for (parent, entry) so a
+    /// repeated «فقط این» never creates a duplicate task.
+    pub fn find_child(&self, parent: u64, entry: &str) -> Option<Arc<Task>> {
+        self.tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.parent == Some(parent) && t.entry.as_deref() == Some(entry))
+            .cloned()
+    }
+
+    /// Same dedupe for children whose parent archive was never added
+    /// as a task itself: they remember the archive URL instead.
+    pub fn find_child_by_url(&self, url: &str, entry: &str) -> Option<Arc<Task>> {
+        self.tasks
+            .lock()
+            .unwrap()
+            .iter()
+            .find(|t| t.url == url && t.entry.as_deref() == Some(entry))
+            .cloned()
+    }
+
+    /// Pause a task. HTTP/video workers notice the flag within ~500 ms
+    /// (sliced I/O); torrents are paused on the live session at once.
+    pub fn pause(self: &Arc<Self>, task: &Arc<Task>) {
+        task.pause.store(true, Ordering::Relaxed);
+        if task.kind == Kind::Torrent {
+            if let Some(job) = task.torrent_job.lock().unwrap().clone() {
+                self.rt.spawn(async move {
+                    job.pause().await;
+                });
+            }
+        }
+        if *task.state.status.lock().unwrap() == Status::Running {
+            *task.state.status.lock().unwrap() = Status::Paused;
+        }
+        self.save_now();
     }
 
     pub fn resume(self: &Arc<Self>, task: &Arc<Task>) {
         task.pause.store(false, Ordering::Relaxed);
         *task.state.status.lock().unwrap() = Status::Running;
         *task.state.error.lock().unwrap() = None;
-        self.run(task.clone());
+        if task.kind == Kind::Torrent {
+            if let Some(job) = task.torrent_job.lock().unwrap().clone() {
+                let t = task.clone();
+                self.rt.spawn(async move {
+                    job.resume().await;
+                    let _ = t;
+                });
+                self.save_now();
+                return;
+            }
+        }
+        if !task.running.load(Ordering::Relaxed) {
+            self.run(task.clone());
+        }
+        self.save_now();
     }
 
+    /// Remove a task. For torrents this stops the librqbit session
+    /// (files on disk are left in place, as before).
     pub fn remove(self: &Arc<Self>, id: u64) {
-        let mut tasks = self.tasks.lock().unwrap();
-        if let Some(t) = tasks.iter().find(|t| t.id == id) {
-            t.pause.store(true, Ordering::Relaxed);
+        let job = {
+            let mut tasks = self.tasks.lock().unwrap();
+            let mut job = None;
+            if let Some(t) = tasks.iter().find(|t| t.id == id) {
+                t.pause.store(true, Ordering::Relaxed);
+                t.removed.store(true, Ordering::Relaxed);
+                job = t.torrent_job.lock().unwrap().clone();
+            }
+            tasks.retain(|t| t.id != id);
+            job
+        };
+        if let Some(job) = job {
+            self.rt.spawn(async move {
+                job.stop().await;
+            });
         }
-        tasks.retain(|t| t.id != id);
+        self.save_now();
     }
 
     fn run(self: &Arc<Self>, task: Arc<Task>) {
+        if task.running.swap(true, Ordering::Relaxed) {
+            return;
+        }
         let mgr = self.clone();
         self.rt.spawn(async move {
             let st = task.state.clone();
             let result = match task.kind {
-                Kind::Http => {
-                    // Dedupe short-circuit: this URL (with this size) was
-                    // downloaded before and the file is still on disk —
-                    // reuse it instead of spending bandwidth again.
-                    let dup_path: Option<PathBuf> = {
-                        let mut found = None;
-                        if mgr.dedupe.load(Ordering::Relaxed) {
-                        if let Ok((Some(sz), _, _)) = mgr.engine.probe(&task.url).await {
-                            let idx = crate::dedupe::DedupeIndex::open_default();
-                            if let crate::dedupe::Verdict::Duplicate { path, .. } =
-                                idx.check_url(Some(&task.url), Some(sz))
-                            {
-                                if path.exists() {
-                                    st.total.store(sz, Ordering::Relaxed);
-                                    st.downloaded.store(sz, Ordering::Relaxed);
-                                    *st.note.lock().unwrap() = Some(format!(
-                                        "already downloaded: {}",
-                                        path.display()
-                                    ));
-                                    found = Some(path);
-                                }
-                            }
-                        }
-                        }
-                        found
-                    };
-                    if let Some(p) = dup_path {
-                        *st.status.lock().unwrap() = Status::Done;
-                        Ok(p)
-                    } else {
-                    let progress = Progress::new();
-                    let poll = {
-                        let progress = progress.clone();
-                        let st = st.clone();
-                        tokio::spawn(async move {
-                            loop {
-                                st.total
-                                    .store(progress.total(), Ordering::Relaxed);
-                                st.downloaded.store(
-                                    progress.downloaded.load(Ordering::Relaxed),
-                                    Ordering::Relaxed,
-                                );
-                                *st.speed_bps.lock().unwrap() = progress.speed_bps();
-                                st.workers
-                                    .store(progress.workers.load(Ordering::Relaxed), Ordering::Relaxed);
-                                st.mirrors_used.store(
-                                    progress.mirrors.load(Ordering::Relaxed),
-                                    Ordering::Relaxed,
-                                );
-                                st.lazy_kills.store(
-                                    progress.lazy_kills.load(Ordering::Relaxed),
-                                    Ordering::Relaxed,
-                                );
-                                *st.segments.lock().unwrap() =
-                                    progress.segments.lock().unwrap().clone();
-                                let s = *progress.status.lock().unwrap();
-                                *st.status.lock().unwrap() = s;
-                                if matches!(s, Status::Done | Status::Error | Status::Paused) {
-                                    break;
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                            }
-                        })
-                    };
-                    let cfg = *mgr.config.lock().unwrap();
-                    let mut urls = vec![task.url.clone()];
-                    if mgr.multi_source.load(Ordering::Relaxed) {
-                        urls.extend(task.mirrors.iter().cloned());
-                    }
-                    let r = mgr
-                        .engine
-                        .download_mirrors(
-                            &urls,
-                            &task.dir,
-                            task.pause.clone(),
-                            progress.clone(),
-                            cfg,
-                        )
-                        .await;
-                    let _ = poll.await;
-                    match r {
-                        Ok(p) => {
-                            *st.status.lock().unwrap() =
-                                if task.pause.load(Ordering::Relaxed) {
-                                    Status::Paused
-                                } else {
-                                    Status::Done
-                                };
-                            Ok(p)
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                    }
-                }
-                Kind::Video => {
-                    let vp = Arc::new(VideoProgress::default());
-                    st.total.store(100, Ordering::Relaxed);
-                    let poll = {
-                        let vp = vp.clone();
-                        let st = st.clone();
-                        tokio::spawn(async move {
-                            loop {
-                                let pct = *vp.pct.lock().unwrap();
-                                st.downloaded.store(pct as u64, Ordering::Relaxed);
-                                if let Some(t) = {
-                                    let t = vp.title.lock().unwrap();
-                                    if t.is_empty() { None } else { Some(t.clone()) }
-                                } {
-                                    *st.name.lock().unwrap() = t;
-                                }
-                                if pct >= 100.0 {
-                                    break;
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                            }
-                        })
-                    };
-                    let r = crate::ytdlp::download(&task.url, &task.dir, &task.quality, vp).await;
-                    let _ = poll.await;
-                    match r {
-                        Ok(p) => {
-                            st.downloaded.store(100, Ordering::Relaxed);
-                            *st.status.lock().unwrap() = Status::Done;
-                            Ok(p)
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
-                Kind::Torrent => {
-                    let tp = Arc::new(TorrentProgress::default());
-                    let poll = {
-                        let tp = tp.clone();
-                        let st = st.clone();
-                        tokio::spawn(async move {
-                            loop {
-                                st.total.store(*tp.total.lock().unwrap(), Ordering::Relaxed);
-                                st.downloaded
-                                    .store(*tp.downloaded.lock().unwrap(), Ordering::Relaxed);
-                                let n = tp.name.lock().unwrap().clone();
-                                if !n.is_empty() {
-                                    *st.name.lock().unwrap() = n;
-                                }
-                                if *tp.finished.lock().unwrap() {
-                                    break;
-                                }
-                                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
-                            }
-                        })
-                    };
-                    let r = crate::torrent::download(
-                        &task.url,
-                        &task.dir,
-                        task.pause.clone(),
-                        tp.clone(),
-                    )
-                    .await;
-                    let _ = poll.await;
-                    match r {
-                        Ok(p) => {
-                            *st.status.lock().unwrap() = Status::Done;
-                            Ok(p)
-                        }
-                        Err(e) => Err(e.to_string()),
-                    }
-                }
+                Kind::Http => mgr.run_http(&task).await,
+                Kind::Video => mgr.run_video(&task).await,
+                Kind::Torrent => mgr.run_torrent(&task).await,
             };
+            task.running.store(false, Ordering::Relaxed);
             match result {
                 Ok(mut path) => {
                     if mgr.categorize.load(Ordering::Relaxed) && task.kind == Kind::Http {
@@ -455,15 +650,257 @@ impl Manager {
                     }
                 }
                 Err(e) => {
-                    if task.pause.load(Ordering::Relaxed) {
+                    if task.pause.load(Ordering::Relaxed)
+                        || task.removed.load(Ordering::Relaxed)
+                    {
                         *st.status.lock().unwrap() = Status::Paused;
                     } else {
                         *st.error.lock().unwrap() = Some(e);
                         *st.status.lock().unwrap() = Status::Error;
+                        if task.kind == Kind::Http {
+                            mgr.maybe_auto_revive(&task);
+                        }
                     }
                 }
             }
+            mgr.save_now();
         });
+    }
+
+    /// Auto-revive (wired setting): a failed HTTP download searches
+    /// for a replacement copy once and starts it as a new task.
+    fn maybe_auto_revive(self: &Arc<Self>, task: &Arc<Task>) {
+        if !self.auto_revive.load(Ordering::Relaxed) {
+            return;
+        }
+        if task.revived.swap(true, Ordering::Relaxed) {
+            return;
+        }
+        let mgr = self.clone();
+        let task = task.clone();
+        self.rt.spawn(async move {
+            let cands = crate::revive::revive(
+                &mgr.engine,
+                &task.url,
+                None,
+                None,
+                None,
+            )
+            .await;
+            if let Some(best) = cands.into_iter().next() {
+                *task.state.note.lock().unwrap() = Some(format!(
+                    "auto-revive: trying {} ({})",
+                    best.url, best.source
+                ));
+                let nt = mgr.add_with_mirrors(
+                    &best.url,
+                    Kind::Http,
+                    task.dir.clone(),
+                    "",
+                    Vec::new(),
+                );
+                *nt.state.note.lock().unwrap() = Some(format!(
+                    "revived copy of {}",
+                    task.url
+                ));
+            }
+        });
+    }
+
+    async fn run_http(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
+        let st = task.state.clone();
+        // Dedupe short-circuit (item 1): a URL+size match completes
+        // ONLY when the existing file hash-verifies against the index
+        // AND has no live resume sidecar. Size alone proves nothing —
+        // the engine preallocates full-size partial files.
+        if self.dedupe.load(Ordering::Relaxed) {
+            if let Ok((Some(sz), _, _)) = self.engine.probe(&task.url).await {
+                let idx = crate::dedupe::DedupeIndex::open_default();
+                if let crate::dedupe::Verdict::Duplicate { path, sha256 } =
+                    idx.check_url(Some(&task.url), Some(sz))
+                {
+                    if path.exists() && !crate::engine::has_resume_sidecar(&path) {
+                        let verified = tokio::task::spawn_blocking({
+                            let p = path.clone();
+                            move || {
+                                crate::dedupe::hash_file(&p)
+                                    .map(|h| h == sha256)
+                                    .unwrap_or(false)
+                            }
+                        })
+                        .await
+                        .unwrap_or(false);
+                        if verified {
+                            st.total.store(sz, Ordering::Relaxed);
+                            st.downloaded.store(sz, Ordering::Relaxed);
+                            *st.note.lock().unwrap() = Some(format!(
+                                "already downloaded: {}",
+                                path.display()
+                            ));
+                            *st.status.lock().unwrap() = Status::Done;
+                            return Ok(path);
+                        }
+                    }
+                }
+            }
+        }
+        let progress = Progress::new();
+        let poll = {
+            let progress = progress.clone();
+            let st = st.clone();
+            tokio::spawn(async move {
+                loop {
+                    st.total.store(progress.total(), Ordering::Relaxed);
+                    st.downloaded
+                        .store(progress.downloaded.load(Ordering::Relaxed), Ordering::Relaxed);
+                    *st.speed_bps.lock().unwrap() = progress.speed_bps();
+                    st.workers
+                        .store(progress.workers.load(Ordering::Relaxed), Ordering::Relaxed);
+                    st.mirrors_used
+                        .store(progress.mirrors.load(Ordering::Relaxed), Ordering::Relaxed);
+                    st.lazy_kills.store(
+                        progress.lazy_kills.load(Ordering::Relaxed),
+                        Ordering::Relaxed,
+                    );
+                    *st.segments.lock().unwrap() = progress.segments.lock().unwrap().clone();
+                    let s = *progress.status.lock().unwrap();
+                    *st.status.lock().unwrap() = s;
+                    if matches!(s, Status::Done | Status::Error | Status::Paused) {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                }
+            })
+        };
+        let cfg = *self.config.lock().unwrap();
+        let mut urls = vec![task.url.clone()];
+        if self.multi_source.load(Ordering::Relaxed) {
+            urls.extend(task.mirrors.iter().cloned());
+        }
+        let r = self
+            .engine
+            .download_mirrors(&urls, &task.dir, task.pause.clone(), progress.clone(), cfg)
+            .await;
+        let _ = poll.await;
+        match r {
+            Ok(p) => {
+                *st.status.lock().unwrap() = if task.pause.load(Ordering::Relaxed) {
+                    Status::Paused
+                } else {
+                    Status::Done
+                };
+                Ok(p)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn run_video(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
+        let st = task.state.clone();
+        let vp = Arc::new(VideoProgress::default());
+        let poll = {
+            let vp = vp.clone();
+            let st = st.clone();
+            tokio::spawn(async move {
+                loop {
+                    let total_b = *vp.total_bytes.lock().unwrap();
+                    let note = vp.note.lock().unwrap().clone();
+                    if !note.is_empty() {
+                        *st.note.lock().unwrap() = Some(note);
+                    }
+                    if total_b > 0 {
+                        st.total.store(total_b, Ordering::Relaxed);
+                        st.downloaded
+                            .store(*vp.downloaded_bytes.lock().unwrap(), Ordering::Relaxed);
+                    } else {
+                        st.total.store(100, Ordering::Relaxed);
+                        st.downloaded
+                            .store(*vp.pct.lock().unwrap() as u64, Ordering::Relaxed);
+                    }
+                    *st.speed_bps.lock().unwrap() = *vp.speed_bps.lock().unwrap();
+                    if let Some(t) = {
+                        let t = vp.title.lock().unwrap();
+                        if t.is_empty() {
+                            None
+                        } else {
+                            Some(t.clone())
+                        }
+                    } {
+                        *st.name.lock().unwrap() = t;
+                    }
+                    if *vp.finished.lock().unwrap() {
+                        break;
+                    }
+                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
+                }
+            })
+        };
+        let mut opts = self.video_opts.lock().unwrap().clone();
+        if !task.quality.is_empty() {
+            opts.format = task.quality.clone();
+        }
+        let r = crate::ytdlp::download(&task.url, &task.dir, &opts, task.pause.clone(), vp.clone())
+            .await;
+        let _ = poll.await;
+        match r {
+            Ok(p) => {
+                let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                if sz > 0 {
+                    st.total.store(sz, Ordering::Relaxed);
+                    st.downloaded.store(sz, Ordering::Relaxed);
+                } else {
+                    st.downloaded.store(100, Ordering::Relaxed);
+                }
+                *st.status.lock().unwrap() = Status::Done;
+                Ok(p)
+            }
+            Err(e) => Err(e.to_string()),
+        }
+    }
+
+    async fn run_torrent(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
+        let st = task.state.clone();
+        let tp = Arc::new(TorrentProgress::default());
+        let opts = *self.torrent_opts.lock().unwrap();
+        let job = TorrentJob::start(&task.url, &task.dir, opts, tp.clone())
+            .await
+            .map_err(|e| e.to_string())?;
+        let job = Arc::new(job);
+        *task.torrent_job.lock().unwrap() = Some(job.clone());
+        loop {
+            if task.removed.load(Ordering::Relaxed) {
+                job.stop().await;
+                return Err("removed".to_string());
+            }
+            job.poll();
+            st.total.store(*tp.total.lock().unwrap(), Ordering::Relaxed);
+            st.downloaded
+                .store(*tp.downloaded.lock().unwrap(), Ordering::Relaxed);
+            *st.speed_bps.lock().unwrap() = *tp.speed_bps.lock().unwrap();
+            st.peers.store(*tp.peers.lock().unwrap(), Ordering::Relaxed);
+            *st.segments.lock().unwrap() = tp.segments.lock().unwrap().clone();
+            let n = tp.name.lock().unwrap().clone();
+            if !n.is_empty() {
+                *st.name.lock().unwrap() = n;
+            }
+            if let Some(e) = job.error() {
+                return Err(e);
+            }
+            if job.is_finished() {
+                *st.status.lock().unwrap() = Status::Done;
+                if !self.seed_after.load(Ordering::Relaxed) {
+                    job.stop().await;
+                    *task.torrent_job.lock().unwrap() = None;
+                }
+                return Ok(job.output_path());
+            }
+            *st.status.lock().unwrap() = if task.pause.load(Ordering::Relaxed) {
+                Status::Paused
+            } else {
+                Status::Running
+            };
+            tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        }
     }
 }
 
@@ -484,4 +921,67 @@ pub fn human_bytes(n: u64) -> String {
 
 pub fn human_speed(bps: f64) -> String {
     format!("{}/s", human_bytes(bps.max(0.0) as u64))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn persistence_roundtrip_restores_done_and_paused() {
+        let dir = std::env::temp_dir().join(format!("rdm-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let tasks_path = dir.join("tasks.json");
+
+        // Save phase: one completed ZIP child (no network involved).
+        let rt = Handle::current();
+        let mgr = Manager::new(rt.clone());
+        mgr.enable_persistence(tasks_path.clone());
+        let file = dir.join("done.bin");
+        std::fs::write(&file, b"hello").unwrap();
+        mgr.note_task_child("done.bin".into(), file.clone(), dir.clone(), 99, "done.bin".into(), "");
+        mgr.save_now();
+        let text = std::fs::read_to_string(&tasks_path).unwrap();
+        assert!(text.contains("done.bin"));
+
+        // Restore phase: hand-written list with a paused HTTP task whose
+        // progress must come back from its .rdm.json sidecar.
+        let target = dir.join("big.bin");
+        std::fs::write(&target, vec![0u8; 16]).unwrap();
+        std::fs::write(
+            dir.join("big.bin.rdm.json"),
+            r#"{"url":"https://example.com/big.bin","total":16,"chunks":[{"start":0,"end":15,"got":8}]}"#,
+        )
+        .unwrap();
+        let dir_s = dir.display().to_string();
+        let json = format!(
+            r#"[
+              {{"id": 5, "kind": "HTTP", "url": "https://example.com/big.bin",
+                "dir": "{dir}", "quality": "", "mirrors": [], "name": "big.bin",
+                "status": "paused", "path": null, "total": 0, "downloaded": 0,
+                "parent": null, "entry": null, "note": null, "error": null}},
+              {{"id": 6, "kind": "HTTP", "url": "", "dir": "{dir}",
+                "quality": "", "mirrors": [], "name": "done.bin",
+                "status": "done", "path": "{dir}/done.bin", "total": 5,
+                "downloaded": 5, "parent": 99, "entry": "done.bin",
+                "note": null, "error": null}}
+            ]"#,
+            dir = dir_s
+        );
+        std::fs::write(&tasks_path, json).unwrap();
+
+        let mgr2 = Manager::new(rt);
+        mgr2.restore_from(&tasks_path);
+        let tasks = mgr2.tasks.lock().unwrap();
+        assert_eq!(tasks.len(), 2);
+        let child = tasks.iter().find(|t| t.parent == Some(99)).unwrap();
+        assert_eq!(*child.state.status.lock().unwrap(), Status::Done);
+        let http = tasks.iter().find(|t| t.url.contains("big.bin")).unwrap();
+        assert_eq!(*http.state.status.lock().unwrap(), Status::Paused);
+        assert_eq!(http.state.total.load(Ordering::Relaxed), 16);
+        assert_eq!(http.state.downloaded.load(Ordering::Relaxed), 8);
+        drop(tasks);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
