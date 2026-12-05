@@ -305,3 +305,48 @@ green (warnings only, same class as before). New stripped artifact:
 `~/workspace/your_files/rdm/RDM.exe`. Still build-verified only — no
 Windows/wine on this VM — but now a failed launch is self-reporting
 via `rdm.log` + the error dialog.
+
+## v1.2 font fix (2026-12-05)
+
+**Symptom (from the user's rdm.log):** the v1.1 exe panicked instantly on
+launch, before any window:
+`PANIC: FontFamily::Name("vazir-bold") is not bound to any fonts` at
+epaint-0.29.1 `src/text/fonts.rs:631`.
+
+**Root cause:** the font *registration* was correct all along — both
+Vazirmatn TTFs were in `font_data`, "vazir" headed the Proportional and
+Monospace lists, and `FontFamily::Name("vazir-bold")` was bound to
+`["vazir-bold", "vazir"]`. The bug was *timing*: `install_fonts` was
+called lazily at the top of the first `App::update()` (behind a
+`fonts_done` flag). `ctx.set_fonts` only takes effect from the next
+frame's pass — the first frame still lays out against the default font
+definitions, so the header's `bold(30.0)` text (which uses
+`FontFamily::Name("vazir-bold")`) hit epaint's unbound-family panic
+during first-frame layout.
+
+**Fix:**
+- `src/gui.rs`: split registration into `font_definitions()` +
+  `pub(crate) install_fonts()`; added an explicit
+  `FontFamily::Name("vazir")` family entry alongside `"vazir-bold"` so
+  every named family used in the code is bound. Removed the `fonts_done`
+  field and the lazy in-`update()` install. Audit: no other
+  `FontFamily::Name` / `TextStyle::Name` usages exist in `src/`.
+- `src/main.rs`: the eframe creation closure now calls
+  `gui::install_fonts(&cc.egui_ctx)` **before** `App::new`, i.e. before
+  the first frame is laid out.
+
+**Verification (headless, real):** added
+`gui::font_binding_tests::vazir_families_are_bound_and_layout_works` —
+builds `epaint::Fonts` from the app's own `font_definitions()` and lays
+out `bold(30.0)` + `Name("vazir")` text, then runs a full egui pass with
+fonts installed pre-frame exactly as main.rs now does. The test was
+proven to guard the regression: temporarily reverting it to the old
+install-inside-`update()` flow reproduced the user's exact panic (same
+message, same fonts.rs:631:40); with the fix it passes.
+
+**Builds:** Linux `cargo build --release` green; Windows GNU
+cross-build green; stripped exe replaced at
+`~/workspace/your_files/rdm/RDM.exe` — **14,631,936 bytes**
+(objdump: Subsystem 00000002, Windows GUI). Still build-verified only
+(no Windows/wine on this VM); if it fails again, `rdm.log` next to the
+exe will carry the new panic.
