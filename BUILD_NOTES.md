@@ -630,3 +630,32 @@ carry truthful descriptions. Speed-card stats relabeled from
   script before reaching our code (pre-existing environment
   limitation, identical on the pristine tree). The Windows GitHub
   Actions build is the compile check for the shell.
+
+## Hotfix v2.1.1 (2026-12-06)
+Amir's first v2.1 launch showed BOTH prompt cards on screen although he had
+added no file and copied no link that session. Two causes, both fixed in
+`ui/index.html` only:
+
+1. **Root cause for both cards:** `.prompt-card` sets `display:flex`, an
+   author rule that overrides the UA stylesheet's `[hidden]{display:none}` —
+   so the `hidden` attribute on `#clipPrompt` and `#zipChoice` did nothing
+   and both cards were permanently visible from first paint. Fix: a global
+   `[hidden]{display:none!important}` guard (also protects `#dHashRow` and
+   any future hidden element with a display rule).
+2. **Clipboard logic (real bug behind the same symptom):** the watcher's
+   `clipSeen` started empty, so the first poll treated whatever link was
+   already in the clipboard from before launch as brand new and offered it.
+   Fix: the watcher now tracks `clipLast`; the first successful read after
+   launch (or after the monitor is switched back on) only seeds the
+   baseline, and a prompt is offered only when the clipboard actually
+   changes afterwards. A dismissed value is still never re-prompted
+   (`clipDismissed`, unchanged).
+3. **ZIP choice card:** with (1) fixed it is session-only again — it is
+   unhidden only inside `submitUrl` in direct response to adding a .zip,
+   `zipPendingUrl` is in-memory only, and init now explicitly resets both
+   prompt cards (hidden, no pending state) so restored tasks/settings can
+   never resurrect them. ✕ already dismissed the card and cleared the
+   pending URL for that add.
+
+Verified: root `cargo build --release` green; frontend script extracted
+and `node --check` OK.
