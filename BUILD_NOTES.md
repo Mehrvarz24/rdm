@@ -659,3 +659,52 @@ added no file and copied no link that session. Two causes, both fixed in
 
 Verified: root `cargo build --release` green; frontend script extracted
 and `node --check` OK.
+
+## Fix v2.1.2 (2026-12-06)
+Amir's live test of v2.1: HTTP downloads DID download (107.4 MB on disk)
+but the GUI showed speed 0.0, a frozen downloaded count and "0 complete ·
+32 downloading · 1 queued" chunks; the numbers only jumped after
+pause -> resume re-read the resume sidecar, and a resume pressed while
+the old run was winding down could be swallowed ("press resume and it
+stays at zero"). Torrent telemetry (polled from the job) was live;
+HTTP state was not.
+
+Root cause: for HTTP tasks, the ONLY bridge between the engine's
+`Progress` and the `TaskState` the snapshots read was a detached
+`tokio::spawn` poll task inside `run_http` — fire-and-forget, with no
+way for the snapshot path to notice if it stalled or died. On top of
+that, `run_http` conflated "engine stopped for pause" with "finished"
+(it returned plain `Ok(path)` for both), and `Manager::resume` could
+not restart a run whose `running` flag was still set while it wound
+down.
+
+Fix (Manager level, `src/tasks.rs` + one line in the Tauri shell):
+- `Task::live`: the running HTTP job now publishes its engine
+  `Arc<Progress>` on the task for the duration of `run_http`.
+- `Task::sync_live()`: synchronously copies total / downloaded /
+  speed / workers / mirrors / lazy-kills / segments / status from
+  the live `Progress` into the task state (terminal engine states
+  always win; a still-Running engine never un-pauses a parked task).
+  The Tauri `snapshot()` calls it before reading state, and
+  `Manager::save_now` calls it before persisting — the same
+  poll-the-job model as torrent telemetry, except the read happens
+  at snapshot time and cannot be lost with a background task. The
+  detached poll task in `run_http` is gone.
+- `run_http` returns `(path, completed)`; the `Manager::run`
+  completion handler parks a paused task only when it really
+  stopped incomplete, marks Done only on real completion, and —
+  when a resume raced the wind-down (pause flag already cleared) —
+  restarts the run instead of swallowing the resume.
+
+Regression tests (`tests/live_progress.rs`, throttled local server,
+snapshots polled exactly like `list_tasks` — sync + read, no
+pause/resume):
+- `manager_http_task_publishes_live_progress`: downloaded bytes
+  strictly increase between polls and the completed-chunk count
+  grows mid-flight.
+- `pause_resume_race_does_not_lose_the_download`: pause +
+  immediate resume mid-flight; the task must still run to full
+  completion on its own.
+
+Verified: `cargo build --release` green; `cargo test --release`
+all green (lib unit tests, live_progress x2, stall_recovery).

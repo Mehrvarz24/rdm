@@ -14,6 +14,13 @@
 //!   sidecar; size alone never completes anything.
 //! - ZIP children carry `parent`/`entry` so the UI can group them and
 //!   never create duplicates for the same entry.
+//! - **Live progress (v2.1.2):** the running HTTP job's engine
+//!   `Progress` is published on the task (`Task::live`) and synced
+//!   into the task state synchronously at snapshot/save time
+//!   (`Task::sync_live`) — no detached poll task between the engine
+//!   and the GUI. `run_http` also reports completion explicitly, so
+//!   a resume that races a pause wind-down restarts the run instead
+//!   of being swallowed.
 
 use crate::engine::{Engine, EngineConfig, Progress, Status};
 use crate::torrent::{TorrentJob, TorrentOpts, TorrentProgress};
@@ -139,6 +146,12 @@ pub struct Task {
     pub entry: Option<String>,
     /// Live torrent job owned by the Manager (torrent tasks only).
     pub torrent_job: Mutex<Option<Arc<TorrentJob>>>,
+    /// Live engine progress of the running HTTP download (HTTP tasks
+    /// only, set for the duration of `run_http`). This is the shared
+    /// state [`Task::sync_live`] reads: snapshots sync from it on
+    /// every poll, so the GUI can never sit on stale numbers while
+    /// the engine is moving bytes (v2.1.2).
+    pub live: Mutex<Option<Arc<Progress>>>,
     /// Set by remove(): background loops must stop touching this task.
     pub removed: Arc<AtomicBool>,
     /// A run() future is currently active for this task.
@@ -169,10 +182,52 @@ impl Task {
             parent: None,
             entry: None,
             torrent_job: Mutex::new(None),
+            live: Mutex::new(None),
             removed: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             revived: Arc::new(AtomicBool::new(false)),
         })
+    }
+
+    /// Pull the running HTTP job's live progress into the task state
+    /// (v2.1.2). Called on every snapshot read (the Tauri
+    /// `list_tasks`/`snapshot` path) and before every persistence
+    /// save, so what the GUI shows is always the engine's current
+    /// numbers — the same poll-the-job model the torrent path uses,
+    /// except the read happens synchronously at snapshot time and
+    /// cannot be lost with a detached background task. No-op when no
+    /// HTTP download is running for this task.
+    pub fn sync_live(&self) {
+        let progress = match self.live.lock().unwrap().clone() {
+            Some(p) => p,
+            None => return,
+        };
+        let st = &self.state;
+        st.total.store(progress.total(), Ordering::Relaxed);
+        st.downloaded
+            .store(progress.downloaded.load(Ordering::Relaxed), Ordering::Relaxed);
+        *st.speed_bps.lock().unwrap() = progress.speed_bps();
+        st.workers
+            .store(progress.workers.load(Ordering::Relaxed), Ordering::Relaxed);
+        st.mirrors_used
+            .store(progress.mirrors.load(Ordering::Relaxed), Ordering::Relaxed);
+        st.lazy_kills
+            .store(progress.lazy_kills.load(Ordering::Relaxed), Ordering::Relaxed);
+        let segs = progress.segments.lock().unwrap().clone();
+        *st.segments.lock().unwrap() = segs;
+        // Status: terminal engine states always win; an engine that
+        // is still Running must never un-pause a task the user (or
+        // the restore path) parked as Paused.
+        let ps = *progress.status.lock().unwrap();
+        let mut cur = st.status.lock().unwrap();
+        match ps {
+            Status::Done | Status::Error | Status::Paused => *cur = ps,
+            Status::Running => {
+                if *cur != Status::Paused {
+                    *cur = Status::Running;
+                }
+            }
+        }
     }
 }
 
@@ -312,6 +367,9 @@ impl Manager {
                 .iter()
                 .filter(|t| !t.removed.load(Ordering::Relaxed))
                 .map(|t| {
+                    // Persist the engine's live numbers, not whatever
+                    // the state last happened to hold (v2.1.2).
+                    t.sync_live();
                     let st = &t.state;
                     let status = match *st.status.lock().unwrap() {
                         Status::Done => "done",
@@ -608,13 +666,34 @@ impl Manager {
         self.rt.spawn(async move {
             let st = task.state.clone();
             let result = match task.kind {
-                Kind::Http => mgr.run_http(&task).await,
-                Kind::Video => mgr.run_video(&task).await,
-                Kind::Torrent => mgr.run_torrent(&task).await,
+                Kind::Http => mgr
+                    .run_http(&task)
+                    .await
+                    .map(|(p, completed)| (p, completed)),
+                Kind::Video => mgr.run_video(&task).await.map(|p| (p, true)),
+                Kind::Torrent => mgr.run_torrent(&task).await.map(|p| (p, true)),
             };
             task.running.store(false, Ordering::Relaxed);
             match result {
-                Ok(mut path) => {
+                Ok((_, false)) => {
+                    // The engine stopped WITHOUT finishing (pause).
+                    // If a resume raced in while the workers were
+                    // winding down, it found `running` still set and
+                    // could not start a new run — honour it now
+                    // instead of parking the task forever (v2.1.2:
+                    // "press resume and it stays at zero").
+                    if !task.pause.load(Ordering::Relaxed)
+                        && !task.removed.load(Ordering::Relaxed)
+                    {
+                        *st.status.lock().unwrap() = Status::Running;
+                        mgr.save_now();
+                        mgr.run(task.clone());
+                    } else {
+                        *st.status.lock().unwrap() = Status::Paused;
+                        mgr.save_now();
+                    }
+                }
+                Ok((mut path, true)) => {
                     if mgr.categorize.load(Ordering::Relaxed) && task.kind == Kind::Http {
                         path = categorize_file(&path);
                     }
@@ -645,9 +724,9 @@ impl Manager {
                         });
                     }
                     *st.path.lock().unwrap() = Some(path);
-                    if *st.status.lock().unwrap() != Status::Paused {
-                        *st.status.lock().unwrap() = Status::Done;
-                    }
+                    // completed == true: the file is whole, whatever
+                    // the pause flag did in the final instant.
+                    *st.status.lock().unwrap() = Status::Done;
                 }
                 Err(e) => {
                     if task.pause.load(Ordering::Relaxed)
@@ -707,7 +786,13 @@ impl Manager {
         });
     }
 
-    async fn run_http(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
+    /// Run one HTTP download. Returns the path plus whether the
+    /// download actually completed (`false` = the engine stopped for
+    /// a pause with work remaining) — the caller uses that to tell a
+    /// finished download apart from a wound-down one, which the old
+    /// code conflated (a resume racing the wind-down could park the
+    /// task at "done"/paused with a partial file).
+    async fn run_http(self: &Arc<Self>, task: &Arc<Task>) -> Result<(PathBuf, bool), String> {
         let st = task.state.clone();
         // Dedupe short-circuit (item 1): a URL+size match completes
         // ONLY when the existing file hash-verifies against the index
@@ -738,40 +823,21 @@ impl Manager {
                                 path.display()
                             ));
                             *st.status.lock().unwrap() = Status::Done;
-                            return Ok(path);
+                            return Ok((path, true));
                         }
                     }
                 }
             }
         }
         let progress = Progress::new();
-        let poll = {
-            let progress = progress.clone();
-            let st = st.clone();
-            tokio::spawn(async move {
-                loop {
-                    st.total.store(progress.total(), Ordering::Relaxed);
-                    st.downloaded
-                        .store(progress.downloaded.load(Ordering::Relaxed), Ordering::Relaxed);
-                    *st.speed_bps.lock().unwrap() = progress.speed_bps();
-                    st.workers
-                        .store(progress.workers.load(Ordering::Relaxed), Ordering::Relaxed);
-                    st.mirrors_used
-                        .store(progress.mirrors.load(Ordering::Relaxed), Ordering::Relaxed);
-                    st.lazy_kills.store(
-                        progress.lazy_kills.load(Ordering::Relaxed),
-                        Ordering::Relaxed,
-                    );
-                    *st.segments.lock().unwrap() = progress.segments.lock().unwrap().clone();
-                    let s = *progress.status.lock().unwrap();
-                    *st.status.lock().unwrap() = s;
-                    if matches!(s, Status::Done | Status::Error | Status::Paused) {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                }
-            })
-        };
+        // v2.1.2: publish the live engine progress on the task BEFORE
+        // the download starts. Snapshots (`list_tasks`) and the
+        // persistence saver now sync from this handle synchronously
+        // via `Task::sync_live` — replacing the detached poll task
+        // that used to be the only bridge between the engine and the
+        // task state (when it died or stalled, the GUI froze on stale
+        // numbers while bytes kept landing on disk).
+        *task.live.lock().unwrap() = Some(progress.clone());
         let cfg = *self.config.lock().unwrap();
         let mut urls = vec![task.url.clone()];
         if self.multi_source.load(Ordering::Relaxed) {
@@ -781,15 +847,19 @@ impl Manager {
             .engine
             .download_mirrors(&urls, &task.dir, task.pause.clone(), progress.clone(), cfg)
             .await;
-        let _ = poll.await;
+        // Final sync so the state holds the engine's exact terminal
+        // numbers, then drop the live handle (syncs become no-ops).
+        task.sync_live();
+        *task.live.lock().unwrap() = None;
         match r {
             Ok(p) => {
-                *st.status.lock().unwrap() = if task.pause.load(Ordering::Relaxed) {
-                    Status::Paused
-                } else {
+                let completed = *progress.status.lock().unwrap() == Status::Done;
+                *st.status.lock().unwrap() = if completed {
                     Status::Done
+                } else {
+                    Status::Paused
                 };
-                Ok(p)
+                Ok((p, completed))
             }
             Err(e) => Err(e.to_string()),
         }

@@ -61,6 +61,10 @@ struct TaskSnapshot {
 }
 
 fn snapshot(task: &Arc<Task>) -> TaskSnapshot {
+    // v2.1.2: pull the running HTTP job's live engine progress into
+    // the task state first, so every snapshot shows current bytes /
+    // speed / chunk states — never a stale copy.
+    task.sync_live();
     let st = &task.state;
     let total = st.total.load(Ordering::Relaxed);
     let downloaded = st.downloaded.load(Ordering::Relaxed);
