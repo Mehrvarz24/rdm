@@ -964,3 +964,18 @@ Note on landing: the v2.2 and v2.3 rounds were built back-to-back
 in the same working tree (v2.2 landed uncommitted while v2.3 was
 in flight), so the git history carries them in one combined
 commit; the per-round sections above keep the attribution exact.
+
+## v2.4 start-up fixes (2026-12-07, Tide review, compile-verified in the v2.4 merge)
+- Windows system proxy honoured again (reqwest `system-proxy` feature +
+  no `.no_proxy()` in "system" mode). Before: VPN/v2rayN users went direct.
+- Browser User-Agent (`BROWSER_UA`) instead of `RDM/0.1` (403 on many CDNs).
+- 206 responses shorter than requested are accepted (was: rejected forever).
+- Range-response wait = 2 x stall_timeout (20 s default) for slow TLS/VPN.
+- Default connections 24 -> 8 (per-IP limits on file hosts caused 403/503).
+- Dedupe pre-probe only when the URL is already in the index (saves a
+  full round-trip on every new download).
+- Merge addition (Muse): a 206 whose span starts exactly at `from` but
+  runs WIDER than requested is also accepted — the existing overshoot
+  guard truncates the stream at the chunk's current claim_to, so the
+  extra bytes are never written (regression: tests/regression_hunt.rs
+  wide-range case, found by the v2.3 regression hunt).

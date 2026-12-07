@@ -1058,7 +1058,14 @@ impl Manager {
         // ONLY when the existing file hash-verifies against the index
         // AND has no live resume sidecar. Size alone proves nothing —
         // the engine preallocates full-size partial files.
-        if self.dedupe.load(Ordering::Relaxed) {
+        // Only pay for the extra probe round-trip when this URL is
+        // actually in the index (it used to probe EVERY new download
+        // twice before the first byte, doubling start latency).
+        let seen_before = self.dedupe.load(Ordering::Relaxed)
+            && crate::dedupe::DedupeIndex::open_default()
+                .hash_for_url(&task.url)
+                .is_some();
+        if seen_before {
             if let Ok((Some(sz), _, _)) = self.engine.probe(&task.url).await {
                 let idx = crate::dedupe::DedupeIndex::open_default();
                 if let crate::dedupe::Verdict::Duplicate { path, sha256 } =

@@ -28,7 +28,7 @@ pub struct Settings {
     pub ssd_mode: bool,
     pub dedupe: bool,
     // — engine tuning (wired in v2.1) —
-    /// Parallel connections per HTTP download (0 = engine default 24).
+    /// Parallel connections per HTTP download (0 = engine default 8).
     pub connections: u32,
     /// Fixed chunk size in KiB (0 = adaptive).
     pub chunk_kb: u32,

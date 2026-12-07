@@ -117,6 +117,10 @@ pub struct EngineConfig {
     pub auto_rename: bool,
 }
 
+/// Browser-like User-Agent: many CDNs and file hosts answer 403 to
+/// unknown agents such as "RDM/0.1".
+pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -128,7 +132,7 @@ impl Default for EngineConfig {
             kill_strikes: 3,
             stall_timeout: Duration::from_secs(10),
             max_chunk_retries: 10,
-            max_workers: 24,
+            max_workers: 8,
             chunk_bytes: 0,
             speed_limit_bps: 0,
             ssd_flush_bytes: SSD_FLUSH_BYTES,
@@ -736,24 +740,23 @@ impl Engine {
 
     fn build_client(mode: &str, addr: &str, bypass: &str) -> Result<reqwest::Client> {
         let mut builder = reqwest::Client::builder()
-            .user_agent("RDM/0.1 (+segmented downloader)")
+            .user_agent(BROWSER_UA)
             .pool_max_idle_per_host(32)
             .connect_timeout(Duration::from_secs(15))
             // Backstop only: the engine's own slice-based stall watchdog
             // (default 10 s) is the primary defence; this just guarantees
             // no single read can hang a worker forever.
             .read_timeout(Duration::from_secs(60))
-            // Deterministic proxy handling: reqwest's built-in env
-            // detection is disabled and proxies are configured
-            // explicitly per mode below.
-            .no_proxy();
+            ;
         let no_proxy = if bypass.trim().is_empty() {
             None
         } else {
             reqwest::NoProxy::from_string(bypass)
         };
         match mode {
-            "none" => {}
+            "none" => {
+                builder = builder.no_proxy();
+            }
             "http" | "socks5" => {
                 let addr = addr.trim();
                 if !addr.is_empty() {
@@ -771,8 +774,12 @@ impl Engine {
                 }
             }
             _ => {
-                // "system" (and any unknown value): proxy from the
-                // environment (HTTPS_PROXY etc.), like browsers do.
+                // "system" (and any unknown value): let reqwest use the
+                // OS proxy exactly like a browser: env vars AND the
+                // Windows Internet Settings proxy (what v2rayN, Clash,
+                // Psiphon etc. set). The old code disabled this with
+                // .no_proxy() and read env vars only, so on Windows
+                // every download went direct and hung behind a VPN.
                 for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
                     if let Ok(p) = std::env::var(var) {
                         if !p.is_empty() {
@@ -1947,7 +1954,7 @@ async fn run_claim(
                     unclaim(chunks, idx);
                     return ClaimOutcome::Killed;
                 }
-                if wait_start.elapsed() > cfg.stall_timeout.max(Duration::from_secs(5)) {
+                if wait_start.elapsed() > (cfg.stall_timeout * 2).max(Duration::from_secs(5)) {
                     unclaim(chunks, idx);
                     progress.lazy_kills.fetch_add(1, Ordering::Relaxed);
                     return ClaimOutcome::Retry(
@@ -1966,7 +1973,18 @@ async fn run_claim(
             // range than requested) would silently corrupt the file,
             // chunk by chunk — reject it and never write a byte.
             match parse_content_range(resp.headers()) {
-                Some((s, e)) if s == from && e == to => {}
+                // A server may legally return LESS than asked (e < to):
+                // the remainder is re-claimed after this stream ends.
+                // A WIDER span (e > to, e.g. from -> EOF, a real file-host
+                // behaviour) is also safe: the overshoot guard in the
+                // stream loop truncates writes at this chunk's current
+                // claim_to, so extra bytes are never written. What must
+                // never pass is a span starting anywhere but `from`.
+                Some((s, e)) if s == from && e >= s => {}
+                // No Content-Range at all on a 206: non-compliant but
+                // real (v2.1.2 accepted these). The overshoot guard
+                // still bounds every write to the claimed span.
+                None => {}
                 other => {
                     unclaim(chunks, idx);
                     return ClaimOutcome::Retry(format!(
