@@ -41,7 +41,7 @@ fn find_tool(cmd: &str) -> Option<PathBuf> {
 async fn download_file(url: &str, dest: &std::path::Path, note: &mut (dyn FnMut(&str) + Send)) -> Result<()> {
     use futures_util::StreamExt;
     let client = reqwest::Client::builder()
-        .user_agent("RDM/2.1")
+        .user_agent(crate::engine::BROWSER_UA)
         .build()?;
     let resp = client.get(url).send().await?.error_for_status()?;
     let total = resp.content_length().unwrap_or(0);

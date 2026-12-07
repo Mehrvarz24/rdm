@@ -121,6 +121,110 @@ pub struct EngineConfig {
 /// unknown agents such as "RDM/0.1".
 pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+/// Parse a Windows Internet Settings `ProxyServer` value into a proxy
+/// URL. Two shapes exist: a bare `host:port` used for every protocol,
+/// and a per-protocol list `http=host:port;https=host:port;socks=host:port`.
+/// HTTPS/HTTP entries win (returned as an `http://` proxy URL); a
+/// socks-only list yields `socks5://`. Entries that already carry a
+/// scheme pass through untouched.
+fn parse_proxy_server(server: &str) -> Option<String> {
+    let server = server.trim();
+    if server.is_empty() {
+        return None;
+    }
+    let with_scheme = |scheme: &str, addr: &str| -> Option<String> {
+        let addr = addr.trim();
+        if addr.is_empty() {
+            None
+        } else if addr.contains("://") {
+            Some(addr.to_string())
+        } else {
+            Some(format!("{}://{}", scheme, addr))
+        }
+    };
+    if !server.contains('=') {
+        return with_scheme("http", server);
+    }
+    let mut entries: Vec<(String, String)> = Vec::new();
+    for part in server.split(';') {
+        if let Some((k, v)) = part.trim().split_once('=') {
+            entries.push((
+                k.trim().to_ascii_lowercase(),
+                v.trim().to_string(),
+            ));
+        }
+    }
+    let find = |keys: &[&str]| -> Option<String> {
+        keys.iter()
+            .find_map(|k| entries.iter().find(|(ek, _)| ek == k))
+            .map(|(_, v)| v.clone())
+    };
+    if let Some(addr) = find(&["https", "http"]) {
+        return with_scheme("http", &addr);
+    }
+    if let Some(addr) = find(&["socks", "socks5"]) {
+        return with_scheme("socks5", &addr);
+    }
+    None
+}
+
+/// The operating system's proxy as `(url, bypass)`, resolved the way a
+/// browser would find it: on Windows, the HKCU Internet Settings key
+/// (ProxyEnable + ProxyServer + ProxyOverride) that v2rayN, Clash and
+/// the Settings UI maintain; everywhere else (and as a Windows
+/// fallback), the conventional `*_PROXY` environment variables.
+fn system_proxy() -> Option<(String, Option<String>)> {
+    #[cfg(windows)]
+    {
+        if let Some(found) = windows_system_proxy() {
+            return Some(found);
+        }
+    }
+    for var in [
+        "HTTPS_PROXY",
+        "https_proxy",
+        "HTTP_PROXY",
+        "http_proxy",
+        "ALL_PROXY",
+        "all_proxy",
+    ] {
+        if let Ok(p) = std::env::var(var) {
+            if !p.trim().is_empty() {
+                let bypass = std::env::var("NO_PROXY")
+                    .ok()
+                    .or_else(|| std::env::var("no_proxy").ok());
+                return Some((p.trim().to_string(), bypass));
+            }
+        }
+    }
+    None
+}
+
+/// Windows: read the current user's Internet Settings proxy from the
+/// registry. Returns None when the proxy is disabled or unset (a PAC
+/// `AutoConfigURL` setup is deliberately not chased — the common
+/// v2rayN/Clash "system proxy" mode writes ProxyServer directly).
+#[cfg(windows)]
+fn windows_system_proxy() -> Option<(String, Option<String>)> {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let key = hkcu
+        .open_subkey(r"Software\Microsoft\Windows\CurrentVersion\Internet Settings")
+        .ok()?;
+    let enabled: u32 = key.get_value("ProxyEnable").ok()?;
+    if enabled == 0 {
+        return None;
+    }
+    let server: String = key.get_value("ProxyServer").ok()?;
+    let url = parse_proxy_server(&server)?;
+    let bypass = key.get_value::<String, _>("ProxyOverride").ok().map(|s| {
+        s.replace(';', ",")
+            .replace("<local>", "localhost,127.0.0.1")
+    });
+    Some((url, bypass))
+}
+
 impl Default for EngineConfig {
     fn default() -> Self {
         Self {
@@ -774,20 +878,26 @@ impl Engine {
                 }
             }
             _ => {
-                // "system" (and any unknown value): let reqwest use the
-                // OS proxy exactly like a browser: env vars AND the
-                // Windows Internet Settings proxy (what v2rayN, Clash,
-                // Psiphon etc. set). The old code disabled this with
-                // .no_proxy() and read env vars only, so on Windows
-                // every download went direct and hung behind a VPN.
-                for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-                    if let Ok(p) = std::env::var(var) {
-                        if !p.is_empty() {
-                            if let Ok(proxy) = reqwest::Proxy::all(&p) {
-                                builder = builder.proxy(proxy);
-                            }
-                            break;
+                // "system" (and any unknown value): resolve the OS proxy
+                // OURSELVES. reqwest's built-in system detection reads
+                // env vars only — it never reads the Windows Internet
+                // Settings registry, which is exactly where v2rayN,
+                // Clash and the Windows Settings UI write the proxy.
+                // Trusting reqwest here (the v2.4 fix) meant "system"
+                // still went direct on Windows and every probe died
+                // behind the filter. `system_proxy()` reads the
+                // registry on Windows and env vars elsewhere.
+                if let Some((url, os_bypass)) = system_proxy() {
+                    if let Ok(mut p) = reqwest::Proxy::all(&url) {
+                        let np = no_proxy.or_else(|| {
+                            os_bypass
+                                .as_deref()
+                                .and_then(reqwest::NoProxy::from_string)
+                        });
+                        if let Some(np) = np {
+                            p = p.no_proxy(Some(np));
                         }
+                        builder = builder.proxy(p);
                     }
                 }
             }
@@ -798,7 +908,8 @@ impl Engine {
     /// The proxy URL the HTTP engine effectively uses, resolved
     /// exactly the way [`Engine::build_client`] resolves it (v2.2,
     /// item 7): manual modes yield the configured address with its
-    /// scheme, "system" yields the first non-empty proxy env var,
+    /// scheme, "system" yields the OS proxy (Windows Internet Settings
+    /// registry, else the first non-empty proxy env var),
     /// "none" (or an empty manual address) yields None. Other tools
     /// the app shells out to (yt-dlp) take this value so they follow
     /// the same route instead of silently bypassing the proxy.
@@ -816,16 +927,7 @@ impl Engine {
                     Some(format!("{}://{}", mode, addr))
                 }
             }
-            _ => {
-                for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
-                    if let Ok(p) = std::env::var(var) {
-                        if !p.is_empty() {
-                            return Some(p);
-                        }
-                    }
-                }
-                None
-            }
+            _ => system_proxy().map(|(url, _)| url),
         }
     }
 
@@ -848,7 +950,19 @@ impl Engine {
         )
         .await
         .context("probe timed out")?
-        .context("probe request failed")?;
+        .map_err(|e| {
+            // Keep the whole source chain in the message: the bare
+            // "probe request failed" the GUI used to show hid WHY the
+            // request died (DNS? connect reset? proxy tunnel?), which
+            // made field failures undiagnosable from a screenshot.
+            let mut msg = format!("probe request failed: {}", e);
+            let mut src = std::error::Error::source(&e);
+            while let Some(s) = src {
+                msg.push_str(&format!(": {}", s));
+                src = s.source();
+            }
+            anyhow!(msg)
+        })?;
         let header = |h: reqwest::header::HeaderName| {
             resp.headers()
                 .get(h)
@@ -2391,6 +2505,37 @@ mod tests {
             "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
         );
         assert_eq!(parse_retry_after(&h3), None);
+    }
+
+    // — Windows ProxyServer parsing (the v2.4.1 system-proxy fix) —
+    #[test]
+    fn proxy_server_bare_host_port() {
+        assert_eq!(
+            parse_proxy_server("127.0.0.1:10809").as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        assert_eq!(parse_proxy_server("").as_deref(), None);
+        assert_eq!(parse_proxy_server("   ").as_deref(), None);
+    }
+
+    #[test]
+    fn proxy_server_per_protocol_list() {
+        // The shape v2rayN/Clash write when protocols differ.
+        assert_eq!(
+            parse_proxy_server("http=127.0.0.1:10808;https=127.0.0.1:10809;socks=127.0.0.1:10810")
+                .as_deref(),
+            Some("http://127.0.0.1:10809")
+        );
+        // Socks-only falls back to socks5.
+        assert_eq!(
+            parse_proxy_server("socks=127.0.0.1:10810").as_deref(),
+            Some("socks5://127.0.0.1:10810")
+        );
+        // An entry that already has a scheme passes through.
+        assert_eq!(
+            parse_proxy_server("https=http://127.0.0.1:9000").as_deref(),
+            Some("http://127.0.0.1:9000")
+        );
     }
 
     // — Item 7: proxy resolution mirrors the client builder —
