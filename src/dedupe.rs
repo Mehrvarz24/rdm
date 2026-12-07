@@ -20,6 +20,13 @@ pub struct DedupeEntry {
     pub size: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub url: Option<String>,
+    /// Every URL that ever produced this content (audit 2026-12-07):
+    /// recording the same bytes from a second URL used to REPLACE
+    /// the entry and silently drop the first URL's association, so
+    /// `hash_for_url` forgot it. `url` stays as the first-seen URL
+    /// for backward compatibility with older index files.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -122,20 +129,29 @@ impl DedupeIndex {
         size: u64,
         url: Option<&str>,
     ) -> Result<()> {
-        let entry = DedupeEntry {
-            sha256: sha256.to_string(),
-            path: path.to_string_lossy().into_owned(),
-            size,
-            url: url.map(|u| u.to_string()),
-        };
         if let Some(e) = self
             .entries
             .iter_mut()
-            .find(|e| e.sha256 == entry.sha256)
+            .find(|e| e.sha256 == sha256)
         {
-            *e = entry;
+            // Same content seen again: refresh where it lives now and
+            // REMEMBER the new URL alongside the old ones instead of
+            // replacing the entry (and its URL) wholesale.
+            e.path = path.to_string_lossy().into_owned();
+            e.size = size;
+            if let Some(u) = url {
+                if e.url.as_deref() != Some(u) && !e.urls.iter().any(|x| x == u) {
+                    e.urls.push(u.to_string());
+                }
+            }
         } else {
-            self.entries.push(entry);
+            self.entries.push(DedupeEntry {
+                sha256: sha256.to_string(),
+                path: path.to_string_lossy().into_owned(),
+                size,
+                url: url.map(|u| u.to_string()),
+                urls: Vec::new(),
+            });
         }
         self.save()
     }
@@ -148,7 +164,9 @@ impl DedupeIndex {
     pub fn hash_for_url(&self, url: &str) -> Option<(String, u64)> {
         self.entries
             .iter()
-            .find(|e| e.url.as_deref() == Some(url))
+            .find(|e| {
+                e.url.as_deref() == Some(url) || e.urls.iter().any(|u| u == url)
+            })
             .map(|e| (e.sha256.clone(), e.size))
     }
 

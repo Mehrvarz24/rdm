@@ -17,7 +17,19 @@ pub fn log_path() -> &'static PathBuf {
     LOG_PATH.get_or_init(|| {
         if let Ok(exe) = std::env::current_exe() {
             if let Some(dir) = exe.parent() {
-                return dir.join("rdm.log");
+                let candidate = dir.join("rdm.log");
+                // Audit fix (2026-12-07): actually TEST that the
+                // exe-side file can be opened — an unwritable install
+                // dir used to silently swallow every log line, and
+                // the temp fallback never got a chance.
+                if std::fs::OpenOptions::new()
+                    .create(true)
+                    .append(true)
+                    .open(&candidate)
+                    .is_ok()
+                {
+                    return candidate;
+                }
             }
         }
         std::env::temp_dir().join("rdm.log")

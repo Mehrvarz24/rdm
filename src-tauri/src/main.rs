@@ -359,12 +359,14 @@ fn get_settings(state: tauri::State<AppState>) -> Settings {
 
 #[tauri::command]
 fn save_settings(state: tauri::State<AppState>, settings: Settings) -> Result<(), String> {
-    // Push the wired fields into the engine first (same mapping the
-    // egui GUI used), then persist, then swap the in-memory copy.
-    settings.apply(&state.manager);
+    // Persist FIRST, then push into the engine and swap the in-memory
+    // copy (audit 2026-12-07): applying first meant a failed save left
+    // the running engine on the new values while the file and UI kept
+    // the old ones until a restart silently flipped behaviour.
     settings
         .save_to(&state.settings_path)
         .map_err(|e| e.to_string())?;
+    settings.apply(&state.manager);
     *state.settings.lock().unwrap() = settings;
     Ok(())
 }

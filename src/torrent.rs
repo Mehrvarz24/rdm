@@ -72,7 +72,7 @@ impl TorrentJob {
         let session = Session::new_with_opts(dir.to_path_buf(), sopts)
             .await
             .map_err(|e| anyhow!("torrent session failed: {}", e))?;
-        let add = if src.starts_with("magnet:") {
+        let add = if src.trim_start().to_ascii_lowercase().starts_with("magnet:") {
             AddTorrent::from_url(src)
         } else {
             AddTorrent::from_bytes(std::fs::read(src)?)
@@ -151,16 +151,22 @@ impl TorrentJob {
     }
 
     pub async fn pause(&self) {
-        let _ = self.session.pause(&self.handle).await;
+        if let Err(e) = self.session.pause(&self.handle).await {
+            crate::diag::log(&format!("torrent pause failed: {}", e));
+        }
     }
 
     pub async fn resume(&self) {
-        let _ = self.session.unpause(&self.handle).await;
+        if let Err(e) = self.session.unpause(&self.handle).await {
+            crate::diag::log(&format!("torrent resume failed: {}", e));
+        }
     }
 
     /// Stop the torrent session entirely. Files on disk are left in place.
     pub async fn stop(&self) {
-        let _ = self.session.delete(self.handle.id().into(), false).await;
+        if let Err(e) = self.session.delete(self.handle.id().into(), false).await {
+            crate::diag::log(&format!("torrent stop failed: {}", e));
+        }
     }
 
     pub fn is_finished(&self) -> bool {

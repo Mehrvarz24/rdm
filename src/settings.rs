@@ -195,8 +195,15 @@ impl Settings {
             cfg.lazy_kill = self.lazy_kill;
             cfg.ssd_mode = self.ssd_mode;
             cfg.kill_ratio = (self.kill_threshold_pct / 100.0).clamp(0.01, 0.9);
+            // Audit fix (2026-12-07): 0 is documented as "engine
+            // default" — it must actually RESET to the default, not
+            // silently keep whatever value was applied before (the
+            // settings file and the running engine diverged until a
+            // restart otherwise).
             if self.connections > 0 {
                 cfg.max_workers = (self.connections as usize).clamp(1, 128);
+            } else {
+                cfg.max_workers = crate::engine::EngineConfig::default().max_workers;
             }
             cfg.chunk_bytes = if self.chunk_kb > 0 {
                 (self.chunk_kb as u64 * 1024).clamp(64 * 1024, 64 * 1024 * 1024)
@@ -205,6 +212,9 @@ impl Settings {
             };
             if self.retries > 0 {
                 cfg.max_chunk_retries = self.retries;
+            } else {
+                cfg.max_chunk_retries =
+                    crate::engine::EngineConfig::default().max_chunk_retries;
             }
             cfg.speed_limit_bps = self.speed_limit_kbps.saturating_mul(1000);
             cfg.ssd_flush_bytes =

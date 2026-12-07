@@ -127,6 +127,7 @@ pub const BROWSER_UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWeb
 /// HTTPS/HTTP entries win (returned as an `http://` proxy URL); a
 /// socks-only list yields `socks5://`. Entries that already carry a
 /// scheme pass through untouched.
+#[cfg_attr(not(windows), allow(dead_code))] // caller is Windows-only
 fn parse_proxy_server(server: &str) -> Option<String> {
     let server = server.trim();
     if server.is_empty() {
@@ -1708,6 +1709,22 @@ impl Engine {
                 return Ok(SingleOutcome::Paused);
             }
         }
+        // Early-EOF guard (audit 2026-12-07, severe): when the size is
+        // known (the response carried a Content-Length), EOF before
+        // that many bytes is a TRUNCATED download, not a completion.
+        // The old code fell through to Done here and deleted the
+        // sidecar, blessing a partial file with no way to resume.
+        // (reqwest surfaces most truncations as stream errors, but a
+        // proxy that re-frames the body can end it cleanly-short.)
+        let total = progress.total.load(Ordering::Relaxed);
+        if total > 0 && got < total {
+            save_state(got, &file, &etag, &last_modified)?;
+            anyhow::bail!(
+                "connection closed early ({} of {} bytes)",
+                got,
+                total
+            );
+        }
         let _ = std::fs::remove_file(sp);
         Ok(SingleOutcome::Done)
     }
@@ -2096,9 +2113,33 @@ async fn run_claim(
                 // never pass is a span starting anywhere but `from`.
                 Some((s, e)) if s == from && e >= s => {}
                 // No Content-Range at all on a 206: non-compliant but
-                // real (v2.1.2 accepted these). The overshoot guard
-                // still bounds every write to the claimed span.
-                None => {}
+                // real (v2.1.2 accepted these). Blind acceptance was
+                // flagged in the 2026-12-07 audit: with no declared
+                // span, a body starting at the WRONG offset would be
+                // written positionally and corrupt the file. The
+                // compromise that keeps real hosts working: accept
+                // only when the response's Content-Length is
+                // consistent with the body starting at `from` — either
+                // exactly the claimed span, or the rest of the file
+                // (from -> EOF). Chunked/unknown length with no
+                // Content-Range is unverifiable: reject and retry.
+                None => {
+                    let span_len = to - from + 1;
+                    let total = progress.total();
+                    let consistent = match resp.content_length() {
+                        Some(cl) => {
+                            cl == span_len || (total > 0 && from + cl == total)
+                        }
+                        None => false,
+                    };
+                    if !consistent {
+                        unclaim(chunks, idx);
+                        return ClaimOutcome::Retry(format!(
+                            "206 without Content-Range and an inconsistent Content-Length (span {} bytes from {})",
+                            span_len, from
+                        ));
+                    }
+                }
                 other => {
                     unclaim(chunks, idx);
                     return ClaimOutcome::Retry(format!(

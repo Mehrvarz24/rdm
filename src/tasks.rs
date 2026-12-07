@@ -902,7 +902,7 @@ impl Manager {
                     .await
                     .map(|(p, completed)| (p, completed)),
                 Kind::Video => mgr.run_video(&task).await.map(|p| (p, true)),
-                Kind::Torrent => mgr.run_torrent(&task).await.map(|p| (p, true)),
+                Kind::Torrent => mgr.run_torrent(&task).await,
             };
             task.running.store(false, Ordering::Relaxed);
             match result {
@@ -1175,7 +1175,10 @@ impl Manager {
         }
     }
 
-    async fn run_torrent(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
+    async fn run_torrent(
+        self: &Arc<Self>,
+        task: &Arc<Task>,
+    ) -> Result<(PathBuf, bool), String> {
         let st = task.state.clone();
         let tp = Arc::new(TorrentProgress::default());
         let opts = *self.torrent_opts.lock().unwrap();
@@ -1188,6 +1191,20 @@ impl Manager {
             if task.removed.load(Ordering::Relaxed) {
                 job.stop().await;
                 return Err("removed".to_string());
+            }
+            if task.pause.load(Ordering::Relaxed) {
+                // Audit fix (2026-12-07, severe): a paused torrent
+                // used to keep this monitor loop — and with it the
+                // task's concurrency-queue slot — alive forever, so
+                // queued tasks starved behind a paused torrent. Exit
+                // instead: the wrapper marks the task Paused and
+                // releases the slot; resume starts a fresh run and
+                // librqbit resumes from the files already on disk.
+                let out = job.output_path();
+                job.pause().await;
+                job.stop().await;
+                *task.torrent_job.lock().unwrap() = None;
+                return Ok((out, false));
             }
             job.poll();
             st.total.store(*tp.total.lock().unwrap(), Ordering::Relaxed);
@@ -1209,7 +1226,7 @@ impl Manager {
                     job.stop().await;
                     *task.torrent_job.lock().unwrap() = None;
                 }
-                return Ok(job.output_path());
+                return Ok((job.output_path(), true));
             }
             *st.status.lock().unwrap() = if task.pause.load(Ordering::Relaxed) {
                 Status::Paused

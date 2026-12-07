@@ -44,8 +44,12 @@ pub async fn revive(
         .unwrap_or_else(|| crate::engine::filename_from_url(url));
 
     // 1. Is the original actually alive again?
-    if let Ok((sz, _, _)) = engine.probe(url).await {
-        if sz.is_some() {
+    // Audit fix (2026-12-07): judge by the response STATUS, not by
+    // whether a size came back — a 403/404 error page carries a
+    // Content-Length too and used to count as "alive", while a
+    // healthy chunked 200 (no size) was rejected.
+    if let Ok(info) = engine.probe_full(url).await {
+        if info.status == 200 || info.status == 206 {
             out.push(Candidate {
                 url: url.to_string(),
                 source: "original".into(),

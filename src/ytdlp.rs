@@ -178,6 +178,9 @@ pub async fn download(
             args.push("--embed-subs".into());
         }
     }
+    // `--` ends option parsing: a URL starting with '-' must never be
+    // interpreted as a yt-dlp option (audit 2026-12-07).
+    args.push("--".into());
     args.push(url.to_string());
 
     let mut child = Command::new(&bin)

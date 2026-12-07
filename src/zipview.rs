@@ -77,8 +77,15 @@ pub async fn list(engine: &Engine, url: &str) -> Result<Vec<ZipEntry>> {
     if tail.len() >= 22 {
         for i in (0..=tail.len() - 22).rev() {
             if u32le(&tail, i) == EOCD_SIG {
-                eocd = Some(i);
-                break;
+                // Audit fix (2026-12-07): the EOCD's own comment must
+                // run exactly to the end of the file — otherwise this
+                // "signature" is just bytes inside a comment or
+                // trailing garbage, not the real record.
+                let comment_len = u16le(&tail, i + 20) as usize;
+                if i + 22 + comment_len == tail.len() {
+                    eocd = Some(i);
+                    break;
+                }
             }
         }
     }
@@ -88,6 +95,11 @@ pub async fn list(engine: &Engine, url: &str) -> Result<Vec<ZipEntry>> {
     let cd_offset = u32le(&tail, eocd + 16) as u64;
     if cd_size == u32::MAX as u64 || cd_offset == u32::MAX as u64 {
         return Err(anyhow!("ZIP64 archives are not supported"));
+    }
+    // An empty ZIP has no central directory to fetch — and asking for
+    // the range [cd_offset, cd_offset - 1] underflows (audit fix).
+    if count == 0 || cd_size == 0 {
+        return Ok(Vec::new());
     }
 
     // 2. Central directory -> parse entries.
@@ -122,6 +134,16 @@ pub async fn list(engine: &Engine, url: &str) -> Result<Vec<ZipEntry>> {
             local_header_offset: local_off,
         });
         p = name_end + extra_len + comment_len;
+    }
+    // Audit fix: a truncated central directory used to return a
+    // partial listing as if it were complete. The EOCD declared the
+    // entry count — anything short of it is an error, not a listing.
+    if entries.len() != count {
+        return Err(anyhow!(
+            "central directory truncated ({} of {} entries parsed)",
+            entries.len(),
+            count
+        ));
     }
     Ok(entries)
 }
@@ -166,12 +188,27 @@ pub async fn extract(
         .await?
     };
 
+    // Audit fix: never trust the declared uncompressed size for an
+    // unbounded allocation or an unbounded in-memory read (a hostile
+    // ZIP header could claim terabytes). Cap the entry size outright
+    // and bound the decompression stream to the declared size + 1, so
+    // memory stays proportional to what was actually fetched.
+    const MAX_ENTRY_UNCOMPRESSED: u64 = 2 * 1024 * 1024 * 1024;
+    if entry.uncompressed_size > MAX_ENTRY_UNCOMPRESSED {
+        return Err(anyhow!(
+            "entry too large to extract in memory ({} bytes)",
+            entry.uncompressed_size
+        ));
+    }
     let plain: Vec<u8> = match entry.method {
         0 => data, // stored
         8 => {
-            let mut dec = flate2::read::DeflateDecoder::new(&data[..]);
-            let mut out = Vec::with_capacity(entry.uncompressed_size as usize);
-            dec.read_to_end(&mut out)
+            let dec = flate2::read::DeflateDecoder::new(&data[..]);
+            let mut limited = dec.take(entry.uncompressed_size + 1);
+            let mut out =
+                Vec::with_capacity((entry.uncompressed_size as usize).min(64 * 1024 * 1024));
+            limited
+                .read_to_end(&mut out)
                 .context("deflate decompression failed")?;
             out
         }
@@ -197,6 +234,35 @@ pub async fn extract(
         return Err(anyhow!("entry has no usable file name"));
     }
     let out = out_dir.join(rel);
+    // Audit fix (2026-12-07): two entries can sanitize to the same
+    // path ("a/b.txt" and "a//b.txt"); the second extraction used to
+    // silently overwrite the first. Mirror the engine's auto-rename.
+    let out = if out.exists() {
+        let stem = out
+            .file_stem()
+            .map(|s| s.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let ext = out.extension().map(|s| s.to_string_lossy().into_owned());
+        let parent = out.parent().map(|p| p.to_path_buf());
+        let mut chosen = None;
+        for n in 1..1000u32 {
+            let name = match &ext {
+                Some(e) => format!("{} ({}).{}", stem, n, e),
+                None => format!("{} ({})", stem, n),
+            };
+            let cand = match &parent {
+                Some(p) => p.join(name),
+                None => PathBuf::from(name),
+            };
+            if !cand.exists() {
+                chosen = Some(cand);
+                break;
+            }
+        }
+        chosen.unwrap_or(out)
+    } else {
+        out
+    };
     if let Some(parent) = out.parent() {
         std::fs::create_dir_all(parent)?;
     }

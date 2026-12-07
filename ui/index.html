@@ -1111,7 +1111,7 @@ function openDetail(id){var d=VMAP[id];if(!d)return;curDetailId=id;
 }
 document.getElementById('detailBack').addEventListener('click',showDownloads);
 dPause.addEventListener('click',function(){if(curDetailId>=0)togglePause(curDetailId);});
-document.getElementById('dCopy').addEventListener('click',function(){var d=VMAP[curDetailId];if(!d)return;if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(d.url).then(function(){toast(t('copied'));}).catch(function(){toast(t('copied'));});}else toast(t('copied'));});
+document.getElementById('dCopy').addEventListener('click',function(){var d=VMAP[curDetailId];if(!d)return;if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(d.url).then(function(){toast(t('copied'));}).catch(function(){toast(t('errW'));});}else toast(t('errW'));});
 document.getElementById('dOpenFolder').addEventListener('click',function(){var d=VMAP[curDetailId];if(!d)return;invoke('open_folder',{path:d.path||d.dir}).then(function(){toast(t('folderOpened'));}).catch(function(){});});
 document.getElementById('dVerify').addEventListener('click',function(){
  var d=VMAP[curDetailId];if(!d)return;

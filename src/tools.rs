@@ -5,7 +5,18 @@
 
 use anyhow::{anyhow, Result};
 use std::io::Read;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
+
+/// Serializes tool downloads (audit 2026-12-07): two video tasks
+/// starting together used to race `ensure_ytdlp`/`ensure_ffmpeg` on
+/// the same shared `.part` temp file and could rename torn bytes into
+/// place. One fetch at a time; the second caller finds the tool
+/// already installed when it gets the lock.
+static FETCH_LOCK: std::sync::OnceLock<tokio::sync::Mutex<()>> = std::sync::OnceLock::new();
+
+fn fetch_lock() -> &'static tokio::sync::Mutex<()> {
+    FETCH_LOCK.get_or_init(|| tokio::sync::Mutex::new(()))
+}
 
 pub fn tools_dir() -> PathBuf {
     crate::settings::config_dir().join("tools")
@@ -73,8 +84,73 @@ async fn download_file(url: &str, dest: &std::path::Path, note: &mut (dyn FnMut(
     Ok(())
 }
 
+async fn sha256_hex(path: &Path) -> Option<String> {
+    use sha2::Digest;
+    let bytes = tokio::fs::read(path).await.ok()?;
+    let mut h = sha2::Sha256::new();
+    h.update(&bytes);
+    Some(format!("{:x}", h.finalize()))
+}
+
+/// Verify a freshly downloaded yt-dlp binary against the release's
+/// official SHA2-256SUMS (audit 2026-12-07: the binary used to be
+/// installed with no integrity check at all). A MISMATCH is fatal —
+/// the file is deleted and the caller errors. If the checksum file
+/// itself cannot be fetched, we proceed but say so in the note and
+/// the log: HTTPS to github.com still authenticates the source, and
+/// refusing to install on a flaky network would break first use.
+async fn verify_ytdlp_checksum(
+    dest: &Path,
+    asset: &str,
+    note: &mut (dyn FnMut(&str) + Send),
+) -> Result<()> {
+    let sums_url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
+    let text = async {
+        let client = reqwest::Client::builder()
+            .user_agent(crate::engine::BROWSER_UA)
+            .build()
+            .ok()?;
+        client
+            .get(sums_url)
+            .send()
+            .await
+            .ok()?
+            .error_for_status()
+            .ok()?
+            .text()
+            .await
+            .ok()
+    }
+    .await;
+    let expected = text.as_ref().and_then(|t| {
+        t.lines().find_map(|l| {
+            let mut it = l.split_whitespace();
+            let hash = it.next()?;
+            let name = it.next()?;
+            (name.trim_start_matches('*') == asset)
+                .then(|| hash.to_ascii_lowercase())
+        })
+    });
+    let Some(expected) = expected else {
+        note("چک‌سام رسمی yt-dlp در دسترس نبود؛ بدون بررسی هش نصب شد");
+        crate::diag::log("yt-dlp installed without checksum verification (sums unreachable)");
+        return Ok(());
+    };
+    let actual = sha256_hex(dest).await.unwrap_or_default();
+    if actual != expected {
+        let _ = tokio::fs::remove_file(dest).await;
+        return Err(anyhow!(
+            "yt-dlp checksum mismatch (expected {}, got {}) — download discarded",
+            expected,
+            actual
+        ));
+    }
+    Ok(())
+}
+
 /// Path to yt-dlp, downloading it once into the tools dir if missing.
 pub async fn ensure_ytdlp(note: &mut (dyn FnMut(&str) + Send)) -> Result<PathBuf> {
+    let _guard = fetch_lock().lock().await;
     if let Some(p) = find_tool("yt-dlp") {
         return Ok(p);
     }
@@ -96,6 +172,7 @@ pub async fn ensure_ytdlp(note: &mut (dyn FnMut(&str) + Send)) -> Result<PathBuf
     download_file(&url, &dest, note)
         .await
         .map_err(|e| anyhow!("yt-dlp download failed: {}", e))?;
+    verify_ytdlp_checksum(&dest, asset, note).await?;
     Ok(dest)
 }
 
@@ -103,6 +180,7 @@ pub async fn ensure_ytdlp(note: &mut (dyn FnMut(&str) + Send)) -> Result<PathBuf
 /// fetched once. Returns None when unavailable (yt-dlp still works for
 /// single-file formats, just without merging).
 pub async fn ensure_ffmpeg(note: &mut (dyn FnMut(&str) + Send)) -> Option<PathBuf> {
+    let _guard = fetch_lock().lock().await;
     if let Some(p) = find_tool("ffmpeg") {
         return Some(p);
     }
@@ -124,6 +202,47 @@ pub async fn ensure_ffmpeg(note: &mut (dyn FnMut(&str) + Send)) -> Option<PathBu
     .is_err()
     {
         return None;
+    }
+    // Integrity (audit 2026-12-07, same rule as yt-dlp): verify the
+    // archive against gyan.dev's published .sha256 sidecar when it
+    // can be fetched; a mismatch discards the download. Unreachable
+    // checksum → proceed, but say so.
+    {
+        let sidecar = async {
+            let client = reqwest::Client::builder()
+                .user_agent(crate::engine::BROWSER_UA)
+                .build()
+                .ok()?;
+            client
+                .get("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256")
+                .send()
+                .await
+                .ok()?
+                .error_for_status()
+                .ok()?
+                .text()
+                .await
+                .ok()
+        }
+        .await;
+        match sidecar
+            .as_ref()
+            .and_then(|t| t.split_whitespace().next())
+            .map(|h| h.to_ascii_lowercase())
+        {
+            Some(expected) => {
+                let actual = sha256_hex(&zip_path).await.unwrap_or_default();
+                if actual != expected {
+                    crate::diag::log("ffmpeg checksum mismatch — download discarded");
+                    let _ = std::fs::remove_file(&zip_path);
+                    return None;
+                }
+            }
+            None => {
+                note("چک‌سام رسمی ffmpeg در دسترس نبود؛ بدون بررسی هش نصب شد");
+                crate::diag::log("ffmpeg installed without checksum verification (sidecar unreachable)");
+            }
+        }
     }
     let bytes = std::fs::read(&zip_path).ok()?;
     let _ = std::fs::remove_file(&zip_path);

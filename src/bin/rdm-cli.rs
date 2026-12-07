@@ -23,6 +23,22 @@ fn peak_rss_mb() -> Option<f64> {
     None
 }
 
+/// Take the value of a `--option value` pair. A trailing option with
+/// no value used to panic on an out-of-bounds index (exit 101 —
+/// audit 2026-12-07, reproduced with `--mirror`); now it prints the
+/// usage line and exits with code 2 like every other CLI misuse.
+fn take_value(args: &[String], i: &mut usize, opt: &str) -> String {
+    *i += 1;
+    match args.get(*i) {
+        Some(v) => v.clone(),
+        None => {
+            eprintln!("option {} needs a value", opt);
+            eprintln!("usage: rdm download <url> [-d dir] [--kind http|video|torrent] [--quality best|1080|720|480|audio] [--ssd] [--mirror <url>]...");
+            std::process::exit(2);
+        }
+    }
+}
+
 fn print_summary(kind: Kind, bytes: u64, secs: f64) {
     println!("\n—— Summary ——");
     println!("Type:        {}", kind.label());
@@ -140,7 +156,12 @@ async fn cli_download(
                     );
                 }
                 Err(e) => {
-                    let _ = printer.await;
+                    // Abort, don't await: the video/torrent printers
+                    // only stop on success (100% / finished), so
+                    // awaiting one on the error path hung the CLI
+                    // forever and the error was never printed
+                    // (audit 2026-12-07).
+                    printer.abort();
                     eprintln!("\nError: {}", e);
                     std::process::exit(1);
                 }
@@ -184,7 +205,12 @@ async fn cli_download(
                     print_summary(kind, size, started.elapsed().as_secs_f64());
                 }
                 Err(e) => {
-                    let _ = printer.await;
+                    // Abort, don't await: the video/torrent printers
+                    // only stop on success (100% / finished), so
+                    // awaiting one on the error path hung the CLI
+                    // forever and the error was never printed
+                    // (audit 2026-12-07).
+                    printer.abort();
                     eprintln!("\nError: {}", e);
                     std::process::exit(1);
                 }
@@ -224,7 +250,12 @@ async fn cli_download(
                     );
                 }
                 Err(e) => {
-                    let _ = printer.await;
+                    // Abort, don't await: the video/torrent printers
+                    // only stop on success (100% / finished), so
+                    // awaiting one on the error path hung the CLI
+                    // forever and the error was never printed
+                    // (audit 2026-12-07).
+                    printer.abort();
                     eprintln!("\nError: {}", e);
                     std::process::exit(1);
                 }
@@ -268,27 +299,23 @@ fn main() {
             while i < args.len() {
                 match args[i].as_str() {
                     "-d" | "--dir" => {
-                        i += 1;
-                        dir = PathBuf::from(&args[i]);
+                        dir = PathBuf::from(take_value(&args, &mut i, "--dir"));
                     }
                     "--kind" => {
-                        i += 1;
-                        kind = Some(match args[i].as_str() {
+                        kind = Some(match take_value(&args, &mut i, "--kind").as_str() {
                             "video" => Kind::Video,
                             "torrent" => Kind::Torrent,
                             _ => Kind::Http,
                         });
                     }
                     "--quality" => {
-                        i += 1;
-                        quality = args[i].clone();
+                        quality = take_value(&args, &mut i, "--quality");
                     }
                     "--ssd" => {
                         opts.ssd = true;
                     }
                     "--mirror" => {
-                        i += 1;
-                        opts.mirrors.push(args[i].clone());
+                        opts.mirrors.push(take_value(&args, &mut i, "--mirror"));
                     }
                     other => url = Some(other.to_string()),
                 }
