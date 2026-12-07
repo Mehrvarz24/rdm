@@ -11,6 +11,7 @@
 
 pub mod dedupe;
 pub mod diag;
+pub mod fsutil;
 pub mod engine;
 pub mod revive;
 pub mod settings;

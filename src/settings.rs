@@ -36,6 +36,9 @@ pub struct Settings {
     pub retries: u32,
     /// Download-wide speed cap in KB/s (0 = unlimited).
     pub speed_limit_kbps: u64,
+    /// Max tasks running at once, all kinds (0 = default 3);
+    /// extra tasks wait as Queued and auto-start (v2.2, item 5).
+    pub max_concurrent: u32,
     /// SSD mode write-buffer size in MiB.
     pub ssd_buffer_mb: u32,
     /// Auto-revive dead links (search for a replacement copy).
@@ -91,6 +94,7 @@ impl Default for Settings {
             chunk_kb: 0,
             retries: 0,
             speed_limit_kbps: 0,
+            max_concurrent: 0,
             ssd_buffer_mb: 4,
             revive_auto: false,
             torrent_upload_kbps: 0,
@@ -165,13 +169,13 @@ impl Settings {
     }
 
     /// Persist to `path`, creating the parent folder if needed.
+    /// Atomic (v2.3, pitfall #9): a torn settings.json silently
+    /// reset every setting to defaults; tmp+rename means the file on
+    /// disk is always a complete previous or new state.
     pub fn save_to(&self, path: &PathBuf) -> std::io::Result<()> {
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
         let text = serde_json::to_string_pretty(self)
             .unwrap_or_else(|_| "{}".to_string());
-        std::fs::write(path, text)
+        crate::fsutil::atomic_write(path, text.as_bytes())
     }
 
     /// The folder new downloads go to (setting or fallback).
@@ -185,7 +189,7 @@ impl Settings {
 
     /// Push every field into the Manager/engine so it genuinely takes
     /// effect for new downloads (v2.1: no stored-but-dead settings).
-    pub fn apply(&self, manager: &Manager) {
+    pub fn apply(&self, manager: &std::sync::Arc<Manager>) {
         {
             let mut cfg = manager.config.lock().unwrap();
             cfg.lazy_kill = self.lazy_kill;
@@ -207,6 +211,13 @@ impl Settings {
                 (self.ssd_buffer_mb as usize).clamp(1, 256) * 1024 * 1024;
             cfg.auto_rename = self.auto_rename;
         }
+        // Item 5 (v2.2): the concurrency cap, applied live — raising
+        // it immediately starts queued tasks.
+        manager.set_max_active(if self.max_concurrent == 0 {
+            crate::tasks::DEFAULT_MAX_ACTIVE
+        } else {
+            (self.max_concurrent as usize).clamp(1, 64)
+        });
         manager.dedupe.store(self.dedupe, Ordering::Relaxed);
         manager
             .multi_source

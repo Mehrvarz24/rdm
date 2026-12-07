@@ -15,6 +15,14 @@
 //!   chunk by `max_chunk_retries`, then surface as a task error.
 //! - Multi-source/mirror downloads: workers claim chunks from any mirror
 //!   whose probed size matches the primary file.
+//! - Response validation (v2.2): every 206 must carry a
+//!   Content-Range exactly matching the requested span (bytes are
+//!   written positionally — a wrong-range answer would corrupt the
+//!   file silently); resume state carries ETag/Last-Modified and is
+//!   discarded when the file behind the URL changed; mirrors must
+//!   match the origin's validators when it publishes them; 403 is
+//!   fatal after a couple of attempts with a user-facing message,
+//!   and `Retry-After` on 429/503 is honoured.
 //! - SSD-protection mode (`EngineConfig::ssd_mode`): large sequential
 //!   buffered writes (>= 4 MiB per flush) and no killer churn.
 
@@ -54,6 +62,10 @@ pub enum Status {
     Paused,
     Done,
     Error,
+    /// Waiting for a free slot under the Manager's concurrency cap
+    /// (v2.2, item 5). The engine itself never produces this state —
+    /// only the Manager parks tasks in it.
+    Queued,
 }
 
 /// Tunables for a download run.
@@ -86,8 +98,20 @@ pub struct EngineConfig {
     pub chunk_bytes: u64,
     /// Download-wide speed cap in bytes/s; 0 = unlimited.
     pub speed_limit_bps: u64,
-    /// SSD mode: flush threshold for the in-memory write buffer.
+    /// SSD mode: TOTAL in-memory write-buffer budget for the whole
+    /// download, shared by all connections (v2.3, pitfall #16 — this
+    /// used to be a per-connection threshold, so the real bound was
+    /// budget × workers). A connection flushes as soon as the shared
+    /// buffered total reaches the budget; the provable peak is
+    /// budget + one 64 KiB sub-slice per active connection.
     pub ssd_flush_bytes: usize,
+    /// Tail splitting (#2): split the largest in-flight chunk when a
+    /// worker slot frees up. Disabled in SSD mode (same no-churn
+    /// reasoning as the lazy killer).
+    pub tail_split: bool,
+    /// Force stepped (512 KiB) preallocation even when the filesystem
+    /// does not need it — tests for the FAT/exFAT path (#17).
+    pub force_step_alloc: bool,
     /// If the target file already exists (finished earlier, no resume
     /// sidecar), download to "name (1).ext" instead of overwriting.
     pub auto_rename: bool,
@@ -108,6 +132,8 @@ impl Default for EngineConfig {
             chunk_bytes: 0,
             speed_limit_bps: 0,
             ssd_flush_bytes: SSD_FLUSH_BYTES,
+            tail_split: true,
+            force_step_alloc: false,
             auto_rename: false,
         }
     }
@@ -123,6 +149,14 @@ struct ChunkState {
     /// Consecutive failed claims (reset whenever the chunk gains bytes).
     #[serde(skip)]
     fails: u32,
+    /// Tail splitting (#2, v2.3): the offset the CURRENT claim may
+    /// write up to. Set to `end` when a claim starts; a tail split
+    /// lowers it (and shrinks `end` to match) so the running
+    /// connection stops exactly at the split point while a fresh
+    /// chunk takes the remainder. `run_claim` clamps every write to
+    /// this value, so two connections can never write the same span.
+    #[serde(skip)]
+    claim_to: u64,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -130,6 +164,95 @@ struct ResumeState {
     url: String,
     total: u64,
     chunks: Vec<ChunkState>,
+    /// Content validators captured at probe time (v2.2, item 2).
+    /// On resume the file is re-probed; when a validator is present
+    /// on both sides and changed, the file behind the URL is not the
+    /// file the sidecar describes and the partial bytes must NOT be
+    /// spliced onto it — the sidecar is discarded and the download
+    /// restarts fresh. `#[serde(default)]` keeps pre-v2.2 sidecars
+    /// readable (they carry no validators and resume as before).
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    last_modified: Option<String>,
+}
+
+/// Resume state for a single-stream download (#14, v2.3): servers
+/// without range support get a sidecar too, so an interrupted
+/// download can pick up via a Range request when the server turns
+/// out to honour one after all — and when it cannot, the partial is
+/// kept and the restart is explicit, never silent.
+#[derive(Serialize, Deserialize)]
+struct SingleState {
+    url: String,
+    got: u64,
+    #[serde(default)]
+    total: Option<u64>,
+    #[serde(default)]
+    etag: Option<String>,
+    #[serde(default)]
+    last_modified: Option<String>,
+}
+
+fn single_state_path(file: &Path) -> PathBuf {
+    let mut s = file.as_os_str().to_owned();
+    s.push(".rdm-single.json");
+    PathBuf::from(s)
+}
+
+/// Mirror admission (v2.2, item 4): stricter than the resume check.
+/// When the ORIGIN publishes a validator, a mirror must present the
+/// same value — a mirror that cannot prove it serves the same file
+/// (missing or different ETag / Last-Modified) is not admitted on
+/// size alone. When the origin publishes nothing, size + ranges is
+/// all anyone can check (the pre-v2.2 behaviour).
+fn mirror_validators_ok(origin: &ProbeInfo, mirror: &ProbeInfo) -> bool {
+    let one = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(x), Some(y)) => x == y,
+        (Some(_), None) => false,
+        _ => true,
+    };
+    one(&origin.etag, &mirror.etag)
+        && one(&origin.last_modified, &mirror.last_modified)
+}
+
+/// Do `chunks` exactly tile `[0, total)` with sane `got` values?
+/// XDM's `piecesMakeUpFile` check (#4, v2.3): a sidecar whose chunk
+/// map has gaps, overlaps or impossible counts is corrupt or foreign
+/// — resuming from it could produce a file that is "complete" by
+/// accounting while missing spans, so it is discarded instead.
+fn chunks_tile(chunks: &[ChunkState], total: u64) -> bool {
+    if total == 0 {
+        return chunks.is_empty();
+    }
+    let mut sorted: Vec<&ChunkState> = chunks.iter().collect();
+    sorted.sort_by_key(|c| c.start);
+    let mut expect = 0u64;
+    for c in sorted {
+        if c.start != expect || c.end < c.start || c.end >= total {
+            return false;
+        }
+        if c.got > c.end - c.start + 1 {
+            return false;
+        }
+        expect = c.end + 1;
+    }
+    expect == total
+}
+
+/// True when no validator present on BOTH sides disagrees. A
+/// validator missing on either side proves nothing either way.
+fn validators_match(
+    saved_etag: &Option<String>,
+    saved_lm: &Option<String>,
+    fresh_etag: &Option<String>,
+    fresh_lm: &Option<String>,
+) -> bool {
+    let one = |a: &Option<String>, b: &Option<String>| match (a, b) {
+        (Some(x), Some(y)) => x == y,
+        _ => true,
+    };
+    one(saved_etag, fresh_etag) && one(saved_lm, fresh_lm)
 }
 
 /// Live per-connection bookkeeping used by the lazy-connection killer.
@@ -184,6 +307,17 @@ pub struct Progress {
     pub mirrors: Arc<AtomicUsize>,
     /// Per-chunk completion fractions (0.0..=1.0), for the GUI segment bar.
     pub segments: Arc<Mutex<Vec<f32>>>,
+    /// Informational note for the user (v2.3): set when the engine
+    /// had to restart a download whose server file changed (#7),
+    /// when a single-stream download must start over (#14), or when
+    /// a download completed without any integrity reference (#5).
+    /// The Manager mirrors it onto the task state at snapshot time.
+    pub note: Arc<Mutex<Option<String>>>,
+    /// How many tail splits this run performed (#2).
+    pub splits: Arc<AtomicUsize>,
+    /// Bytes currently held in SSD-mode write buffers across ALL
+    /// connections of this download (#16 accounting).
+    pub buffered: Arc<AtomicU64>,
     started: Instant,
     last_check: Mutex<(Instant, u64)>,
     speed: Mutex<f64>,
@@ -204,6 +338,9 @@ impl Progress {
             lazy_kills: Arc::new(AtomicUsize::new(0)),
             mirrors: Arc::new(AtomicUsize::new(1)),
             segments: Arc::new(Mutex::new(Vec::new())),
+            note: Arc::new(Mutex::new(None)),
+            splits: Arc::new(AtomicUsize::new(0)),
+            buffered: Arc::new(AtomicU64::new(0)),
             started: Instant::now(),
             last_check: Mutex::new((Instant::now(), 0)),
             speed: Mutex::new(0.0),
@@ -241,6 +378,18 @@ impl Progress {
             0.0
         }
     }
+    /// Bytes held in SSD-mode write buffers right now (#16).
+    pub fn buffered_bytes(&self) -> u64 {
+        self.buffered.load(Ordering::Relaxed)
+    }
+    /// Set the user-facing note (first writer wins: a specific early
+    /// note — "restarted" — is more useful than a later generic one).
+    pub fn set_note(&self, text: &str) {
+        let mut n = self.note.lock().unwrap();
+        if n.is_none() {
+            *n = Some(text.to_string());
+        }
+    }
 }
 
 pub struct Engine {
@@ -251,14 +400,37 @@ pub struct Engine {
     proxy: Mutex<(String, String, String)>,
 }
 
-pub fn filename_from_url(url: &str) -> String {
-    let tail = url
-        .split(['?', '#'])
+/// Everything a probe learns about a URL (v2.2): size and range
+/// support, the sanitized suggested filename, and the content
+/// validators used by the resume-integrity check (item 2) and the
+/// mirror-admission check (item 4).
+#[derive(Clone, Debug)]
+pub struct ProbeInfo {
+    pub size: Option<u64>,
+    pub ranges: bool,
+    pub name: String,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    /// HTTP status of the probe response.
+    pub status: u16,
+}
+
+/// Reduce an arbitrary server-supplied name to a plain file name
+/// that is safe to `dir.join(...)`: keep only the last path
+/// component (both `/` and `\` count as separators), then map every
+/// character outside a conservative set to `_`. This is the ONE
+/// filter every suggested filename goes through — URL-derived names
+/// and Content-Disposition names alike (v2.2, item 3: the CD value
+/// used to be joined raw, so a hostile server could escape the
+/// download folder with `../../evil.exe` or an absolute path).
+pub fn sanitize_filename(raw: &str) -> String {
+    let tail = raw
+        .rsplit(['/', '\\'])
         .next()
-        .unwrap_or(url)
-        .rsplit('/')
-        .next()
-        .unwrap_or("download.bin");
+        .unwrap_or("")
+        .trim()
+        .trim_matches('"')
+        .trim_matches('\'');
     let name: String = tail
         .chars()
         .map(|c| {
@@ -269,11 +441,105 @@ pub fn filename_from_url(url: &str) -> String {
             }
         })
         .collect();
-    if name.trim().is_empty() || name == "." {
-        "download.bin".to_string()
-    } else {
-        name.trim().to_string()
+    let name = name.trim().trim_start_matches('.');
+    if name.is_empty() || name == "." || name == ".." {
+        return "download.bin".to_string();
     }
+    // Windows hardening (v2.3): device names (CON, NUL, COM1…) are
+    // unwritable as file names, and very long names fail on NTFS
+    // path limits — prefix / truncate instead of failing the whole
+    // download at create time.
+    let stem = name.split('.').next().unwrap_or("").to_uppercase();
+    let mut name = name.to_string();
+    if matches!(
+        stem.as_str(),
+        "CON" | "PRN" | "AUX" | "NUL"
+            | "COM1" | "COM2" | "COM3" | "COM4" | "COM5" | "COM6" | "COM7" | "COM8" | "COM9"
+            | "LPT1" | "LPT2" | "LPT3" | "LPT4" | "LPT5" | "LPT6" | "LPT7" | "LPT8" | "LPT9"
+    ) {
+        name = format!("_{}", name);
+    }
+    if name.chars().count() > 200 {
+        let ext = name
+            .rsplit_once('.')
+            .map(|(_, e)| e.to_string())
+            .filter(|e| e.chars().count() <= 10)
+            .unwrap_or_default();
+        let keep = 200 - ext.chars().count() - 1;
+        let mut truncated: String = name.chars().take(keep).collect();
+        if !ext.is_empty() {
+            truncated.push('.');
+            truncated.push_str(&ext);
+        }
+        name = truncated;
+    }
+    name
+}
+
+/// Minimal percent-decoding for RFC 5987 `filename*=` values
+/// (`UTF-8''%D9%81...`). Invalid sequences are kept literally; the
+/// result still goes through [`sanitize_filename`].
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out: Vec<u8> = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            let hex = |c: u8| -> Option<u8> {
+                match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    b'A'..=b'F' => Some(c - b'A' + 10),
+                    _ => None,
+                }
+            };
+            if let (Some(h), Some(l)) = (hex(b[i + 1]), hex(b[i + 2])) {
+                out.push(h * 16 + l);
+                i += 3;
+                continue;
+            }
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// Extract a filename from a Content-Disposition header value.
+/// Handles `filename=` (quoted or bare) and the RFC 5987
+/// `filename*=` form (charset'lang'percent-encoded), which wins when
+/// both are present. Returns the SANITIZED name, or None when the
+/// header carries no usable filename.
+fn filename_from_content_disposition(cd: &str) -> Option<String> {
+    // RFC 5987: filename*=UTF-8''%e2%82%ac.txt
+    if let Some(pos) = cd.to_lowercase().find("filename*=") {
+        let rest = &cd[pos + 10..];
+        let raw = rest.split(';').next().unwrap_or("").trim();
+        let encoded = raw.rsplit('\'').next().unwrap_or(raw);
+        let decoded = percent_decode(encoded);
+        if !decoded.trim().is_empty() {
+            return Some(sanitize_filename(&decoded));
+        }
+    }
+    if let Some(pos) = cd.find("filename=") {
+        let rest = &cd[pos + 9..];
+        let raw = rest.split(';').next().unwrap_or("").trim();
+        if !raw.is_empty() {
+            return Some(sanitize_filename(raw));
+        }
+    }
+    None
+}
+
+pub fn filename_from_url(url: &str) -> String {
+    let tail = url
+        .split(['?', '#'])
+        .next()
+        .unwrap_or(url)
+        .rsplit('/')
+        .next()
+        .unwrap_or("download.bin");
+    sanitize_filename(tail)
 }
 
 fn state_path(file: &Path) -> PathBuf {
@@ -310,6 +576,126 @@ pub fn sidecar_progress(file: &Path) -> Option<(u64, u64, Vec<f32>)> {
         })
         .collect();
     Some((st.total, downloaded, segments))
+}
+
+/// Find a resume sidecar in `dir` belonging to `url`, whatever file
+/// name it sits next to (#10 wart, v2.3): a task restored after a
+/// restart re-derives its file name from the URL, but the original
+/// download may have used a Content-Disposition name — the sidecar
+/// (which records the URL) is the ground truth. Returns
+/// (file_path, total, downloaded, segments).
+pub fn sidecar_progress_for_url(
+    dir: &Path,
+    url: &str,
+) -> Option<(PathBuf, u64, u64, Vec<f32>)> {
+    let rd = std::fs::read_dir(dir).ok()?;
+    for e in rd.flatten() {
+        let name = e.file_name();
+        let name = name.to_string_lossy();
+        if !name.ends_with(".rdm.json") {
+            continue;
+        }
+        let Ok(text) = std::fs::read_to_string(e.path()) else {
+            continue;
+        };
+        let Ok(st) = serde_json::from_str::<ResumeState>(&text) else {
+            continue;
+        };
+        if st.url != url {
+            continue;
+        }
+        let file = e.path().with_file_name(name.trim_end_matches(".rdm.json"));
+        let downloaded: u64 = st.chunks.iter().map(|c| c.got).sum();
+        let segments = st
+            .chunks
+            .iter()
+            .map(|c| {
+                let len = c.end + 1 - c.start;
+                if len == 0 {
+                    0.0
+                } else {
+                    c.got as f32 / len as f32
+                }
+            })
+            .collect();
+        return Some((file, st.total, downloaded, segments));
+    }
+    None
+}
+
+/// Does the filesystem holding `dir` fill sparse gaps with real
+/// zero-writes on `set_len` (#17)? True for FAT/exFAT (the XDM
+/// freeze class: preallocating a multi-GB file there blocks for
+/// minutes). Windows asks the volume directly; elsewhere the mount
+/// table is consulted. Unknown → false (keep the fast path).
+pub fn fs_fills_gaps(dir: &Path) -> bool {
+    #[cfg(windows)]
+    {
+        use std::os::windows::ffi::OsStrExt;
+        let mut root: Vec<u16> = dir.as_os_str().encode_wide().collect();
+        if root.is_empty() {
+            return false;
+        }
+        // GetVolumePathNameW wants a path; use the dir itself and
+        // then query that volume's filesystem name.
+        root.push(0);
+        let mut vol = vec![0u16; 261];
+        extern "system" {
+            fn GetVolumePathNameW(path: *const u16, vol: *mut u16, len: u32) -> i32;
+            fn GetVolumeInformationW(
+                root: *const u16,
+                name: *mut u16,
+                name_len: u32,
+                serial: *mut u32,
+                max_comp: *mut u32,
+                flags: *mut u32,
+                fs_name: *mut u16,
+                fs_len: u32,
+            ) -> i32;
+        }
+        unsafe {
+            if GetVolumePathNameW(root.as_ptr(), vol.as_mut_ptr(), vol.len() as u32) == 0 {
+                return false;
+            }
+            let mut fs_name = vec![0u16; 64];
+            if GetVolumeInformationW(
+                vol.as_ptr(),
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                fs_name.as_mut_ptr(),
+                fs_name.len() as u32,
+            ) == 0
+            {
+                return false;
+            }
+            let end = fs_name.iter().position(|&c| c == 0).unwrap_or(fs_name.len());
+            let name = String::from_utf16_lossy(&fs_name[..end]);
+            return matches!(name.as_str(), "FAT" | "FAT32" | "EXFAT");
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let Ok(mounts) = std::fs::read_to_string("/proc/self/mounts") else {
+            return false;
+        };
+        let target = dir.canonicalize().unwrap_or_else(|_| dir.to_path_buf());
+        let mut best: (usize, &str) = (0, "");
+        for line in mounts.lines() {
+            let mut it = line.split_whitespace();
+            let _dev = it.next();
+            let (Some(mount), Some(fstype)) = (it.next(), it.next()) else {
+                continue;
+            };
+            let mount = mount.replace("\\040", " ");
+            if target.starts_with(&mount) && mount.len() >= best.0 {
+                best = (mount.len(), fstype);
+            }
+        }
+        matches!(best.1, "vfat" | "msdos" | "exfat")
+    }
 }
 
 impl Engine {
@@ -402,8 +788,50 @@ impl Engine {
         Ok(builder.build()?)
     }
 
+    /// The proxy URL the HTTP engine effectively uses, resolved
+    /// exactly the way [`Engine::build_client`] resolves it (v2.2,
+    /// item 7): manual modes yield the configured address with its
+    /// scheme, "system" yields the first non-empty proxy env var,
+    /// "none" (or an empty manual address) yields None. Other tools
+    /// the app shells out to (yt-dlp) take this value so they follow
+    /// the same route instead of silently bypassing the proxy.
+    pub fn resolved_proxy_url(&self) -> Option<String> {
+        let (mode, addr, _bypass) = self.proxy.lock().unwrap().clone();
+        match mode.as_str() {
+            "none" => None,
+            "http" | "socks5" => {
+                let addr = addr.trim();
+                if addr.is_empty() {
+                    None
+                } else if addr.contains("://") {
+                    Some(addr.to_string())
+                } else {
+                    Some(format!("{}://{}", mode, addr))
+                }
+            }
+            _ => {
+                for var in ["HTTPS_PROXY", "https_proxy", "ALL_PROXY", "all_proxy"] {
+                    if let Ok(p) = std::env::var(var) {
+                        if !p.is_empty() {
+                            return Some(p);
+                        }
+                    }
+                }
+                None
+            }
+        }
+    }
+
     /// Probe the URL: returns (total_size, range_supported, suggested_filename)
     pub async fn probe(&self, url: &str) -> Result<(Option<u64>, bool, String)> {
+        let info = self.probe_full(url).await?;
+        Ok((info.size, info.ranges, info.name))
+    }
+
+    /// Full probe: size, range support, a SANITIZED suggested
+    /// filename, and the content validators (ETag / Last-Modified)
+    /// the resume and mirror checks compare against (v2.2).
+    pub async fn probe_full(&self, url: &str) -> Result<ProbeInfo> {
         let resp = tokio::time::timeout(
             Duration::from_secs(30),
             self.client()
@@ -414,15 +842,19 @@ impl Engine {
         .await
         .context("probe timed out")?
         .context("probe request failed")?;
+        let header = |h: reqwest::header::HeaderName| {
+            resp.headers()
+                .get(h)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let etag = header(reqwest::header::ETAG);
+        let last_modified = header(reqwest::header::LAST_MODIFIED);
         let mut name = filename_from_url(url);
-        if let Some(cd) = resp.headers().get(reqwest::header::CONTENT_DISPOSITION) {
-            if let Ok(s) = cd.to_str() {
-                if let Some(pos) = s.find("filename=") {
-                    let f = s[pos + 9..].trim().trim_matches('"').trim_matches('\'');
-                    if !f.is_empty() {
-                        name = f.to_string();
-                    }
-                }
+        if let Some(cd) = header(reqwest::header::CONTENT_DISPOSITION) {
+            if let Some(f) = filename_from_content_disposition(&cd) {
+                name = f;
             }
         }
         if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
@@ -432,10 +864,24 @@ impl Engine {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.rsplit('/').next())
                 .and_then(|n| n.parse::<u64>().ok());
-            return Ok((total, true, name));
+            return Ok(ProbeInfo {
+                size: total,
+                ranges: true,
+                name,
+                etag,
+                last_modified,
+                status: resp.status().as_u16(),
+            });
         }
         let total = resp.content_length();
-        Ok((total, false, name))
+        Ok(ProbeInfo {
+            size: total,
+            ranges: false,
+            name,
+            etag,
+            last_modified,
+            status: resp.status().as_u16(),
+        })
     }
 
     /// Download `url` into `dir`. Returns the final file path.
@@ -480,7 +926,8 @@ impl Engine {
         anyhow::ensure!(!urls.is_empty(), "no URLs given");
         std::fs::create_dir_all(dir)?;
         let url = urls[0].as_str();
-        let (total_opt, ranges, name) = self.probe(url).await?;
+        let origin = self.probe_full(url).await?;
+        let (total_opt, ranges, name) = (origin.size, origin.ranges, origin.name.clone());
         let mut out = dir.join(&name);
         // Auto-rename: a finished file with the same name (and no
         // resume sidecar — a sidecar means "resume me", same path)
@@ -510,19 +957,27 @@ impl Engine {
 
         if !ranges || total == 0 {
             // Fallback: single stream (server cannot do ranges).
-            self.download_single(url, &out, progress.clone(), pause.clone())
+            self.download_single(url, &out, progress.clone(), pause.clone(), cfg)
                 .await?;
             return Ok(out);
         }
 
-        // Validate mirrors: same size + range support, else skip.
+        // Validate mirrors (v2.2, item 4): same size + range support
+        // is no longer enough when the origin publishes content
+        // validators — the mirror must present the SAME ETag /
+        // Last-Modified for whichever validators the origin has,
+        // otherwise its chunks could be a different file of identical
+        // size interleaved into ours.
         let mut sources: Vec<String> = vec![url.to_string()];
         for m in &urls[1..] {
             if m == url {
                 continue;
             }
-            if let Ok((Some(sz), true, _)) = self.probe(m).await {
-                if sz == total {
+            if let Ok(mi) = self.probe_full(m).await {
+                if mi.size == Some(total)
+                    && mi.ranges
+                    && mirror_validators_ok(&origin, &mi)
+                {
                     sources.push(m.clone());
                 }
             }
@@ -546,8 +1001,53 @@ impl Engine {
         if let Ok(text) = std::fs::read_to_string(&sp) {
             if let Ok(st) = serde_json::from_str::<ResumeState>(&text) {
                 if st.url == url && st.total == total {
-                    resumed = st.chunks.iter().map(|c| c.got).sum();
-                    chunks = st.chunks;
+                    // Resume integrity (v2.2, item 2): if a content
+                    // validator changed since the sidecar was written,
+                    // the file behind this URL was replaced — the
+                    // partial bytes on disk belong to the OLD file and
+                    // splicing them onto the new one would corrupt it.
+                    // Discard the sidecar and restart fresh (the chunk
+                    // map below stays empty, so every byte is fetched
+                    // again and the preallocated file is rewritten
+                    // end to end).
+                    let validators_ok = validators_match(
+                        &st.etag,
+                        &st.last_modified,
+                        &origin.etag,
+                        &origin.last_modified,
+                    );
+                    let tiles_ok = chunks_tile(&st.chunks, total);
+                    if validators_ok && tiles_ok {
+                        let mut loaded = st.chunks;
+                        for c in loaded.iter_mut() {
+                            // No claim is live at load time; the
+                            // split boundary starts at the chunk end.
+                            c.claim_to = c.end;
+                            c.claimed = false;
+                        }
+                        resumed = loaded.iter().map(|c| c.got).sum();
+                        chunks = loaded;
+                    } else {
+                        crate::diag::log(&format!(
+                            "resume discarded for {}: content validators changed \
+                             (etag {:?} -> {:?}, last-modified {:?} -> {:?}) \
+                             or chunk map does not tile the file",
+                            url, st.etag, origin.etag, st.last_modified,
+                            origin.last_modified
+                        ));
+                        // #7/#20: the user sees WHY it restarted,
+                        // on the task itself — not just in the log.
+                        if !validators_ok {
+                            progress.set_note(
+                                "فایل روی سرور عوض شده بود؛ دانلود از اول شروع شد",
+                            );
+                        } else {
+                            progress.set_note(
+                                "اطلاعات ادامه‌ی دانلود ناقص بود؛ دانلود از اول شروع شد",
+                            );
+                        }
+                        let _ = std::fs::remove_file(&sp);
+                    }
                 }
             }
         }
@@ -561,6 +1061,7 @@ impl Engine {
                     got: 0,
                     claimed: false,
                     fails: 0,
+                    claim_to: end,
                 });
                 start = end + 1;
             }
@@ -572,7 +1073,8 @@ impl Engine {
             .write(true)
             .create(true)
             .open(&out)?;
-        file.set_len(total)?;
+        // #17: preallocate without the FAT/exFAT start freeze.
+        self.preallocate(&file, &out, total, &pause, &cfg).await?;
         let file = Arc::new(file);
         let chunks = Arc::new(Mutex::new(chunks));
         {
@@ -612,6 +1114,8 @@ impl Engine {
             let chunks_f = chunks.clone();
             let sp_f = sp.clone();
             let url_f = url.to_string();
+            let etag_f = origin.etag.clone();
+            let lm_f = origin.last_modified.clone();
             let pause_f = pause.clone();
             let prog_f = progress.clone();
             tokio::spawn(async move {
@@ -637,9 +1141,13 @@ impl Engine {
                         url: url_f.clone(),
                         total,
                         chunks: snapshot,
+                        etag: etag_f.clone(),
+                        last_modified: lm_f.clone(),
                     };
                     if let Ok(text) = serde_json::to_string(&st) {
-                        let _ = std::fs::write(&sp_f, text);
+                        // Atomic (#9): a torn sidecar must never
+                        // replace a valid earlier one.
+                        let _ = crate::fsutil::atomic_write(&sp_f, text.as_bytes());
                     }
                 }
             });
@@ -735,8 +1243,24 @@ impl Engine {
         let active = Arc::new(AtomicUsize::new(0));
         let mut handles = Vec::new();
         loop {
+            // Tail splitting (#2): the pool target follows the LIVE
+            // chunk count (splits grow it), and when a slot is free
+            // with no unclaimed chunk left, the largest in-flight
+            // remainder is halved so the idle slot takes the tail.
+            {
+                let n = chunks.lock().unwrap().len();
+                target_workers.store(max_workers.min(n.max(1)).max(1), Ordering::Relaxed);
+            }
             let want = target_workers.load(Ordering::Relaxed);
             let have = active.load(Ordering::Relaxed);
+            let claimable = {
+                let ch = chunks.lock().unwrap();
+                ch.iter()
+                    .any(|c| !c.claimed && c.got < c.end - c.start + 1)
+            };
+            if have < want && !claimable && !pause.load(Ordering::Relaxed) {
+                maybe_split_tail(&chunks, &progress, &cfg);
+            }
             let claimable = {
                 let ch = chunks.lock().unwrap();
                 ch.iter()
@@ -775,15 +1299,17 @@ impl Engine {
                 break;
             }
             if pause.load(Ordering::Relaxed) && active.load(Ordering::Relaxed) == 0 {
-                // Persist and exit as Paused.
+                // Persist and exit as Paused (atomically, #9).
                 let snapshot = chunks.lock().unwrap().clone();
                 let st = ResumeState {
                     url: url.to_string(),
                     total,
                     chunks: snapshot,
+                    etag: origin.etag.clone(),
+                    last_modified: origin.last_modified.clone(),
                 };
                 if let Ok(text) = serde_json::to_string(&st) {
-                    let _ = std::fs::write(&sp, text);
+                    let _ = crate::fsutil::atomic_write(&sp, text.as_bytes());
                 }
                 *progress.status.lock().unwrap() = Status::Paused;
                 return Ok(out);
@@ -799,8 +1325,52 @@ impl Engine {
             let _ = h.await;
         }
         let _ = std::fs::remove_file(&sp);
+        // #5 honesty: a download assembled from mirrors or resumed
+        // across sessions has no end-to-end checksum from any server
+        // (HTTP offers none) — say so on the task instead of letting
+        // "Done" imply verified.
+        if sources.len() > 1 || resumed > 0 {
+            progress.set_note(
+                "چک‌سام سرور برای بررسی کامل فایل موجود نیست؛ سلامت فایل قابل تأیید نیست",
+            );
+        }
         *progress.status.lock().unwrap() = Status::Done;
         Ok(out)
+    }
+
+    /// Grow `file` to `total` bytes (#17, v2.3). On filesystems
+    /// that fill sparse gaps with real zero-writes (FAT/exFAT —
+    /// XDM's documented multi-minute start freeze), grow in
+    /// 512 KiB steps instead, yielding between steps so the start
+    /// path never blocks for the whole file at once. Everywhere
+    /// else a single `set_len` (sparse, instant) is used, exactly
+    /// as before. `cfg.force_step_alloc` exists so tests can drive
+    /// the stepped path on any filesystem.
+    async fn preallocate(
+        &self,
+        file: &File,
+        out: &Path,
+        total: u64,
+        pause: &Arc<AtomicBool>,
+        cfg: &EngineConfig,
+    ) -> Result<()> {
+        let dir = out.parent().unwrap_or_else(|| Path::new("."));
+        if !cfg.force_step_alloc && !fs_fills_gaps(dir) {
+            file.set_len(total)?;
+            return Ok(());
+        }
+        const STEP: u64 = 512 * 1024;
+        let mut cur = file.metadata().map(|m| m.len()).unwrap_or(0);
+        while cur < total {
+            let next = (cur + STEP).min(total);
+            file.set_len(next)?;
+            cur = next;
+            if pause.load(Ordering::Relaxed) {
+                break; // workers will not start; supervisor reports Paused
+            }
+            tokio::task::yield_now().await;
+        }
+        Ok(())
     }
 
     async fn download_single(
@@ -809,25 +1379,179 @@ impl Engine {
         out: &Path,
         progress: Arc<Progress>,
         pause: Arc<AtomicBool>,
+        cfg: EngineConfig,
     ) -> Result<()> {
-        let mut resp = self.client().get(url).send().await?;
-        let mut file = File::create(out)?;
-        let mut got = 0u64;
-        let stall = EngineConfig::default().stall_timeout;
-        let mut last_progress = Instant::now();
+        // Single-stream downloads (no range support) — v2.3 rework
+        // of pitfall #14. A sidecar (`<file>.rdm-single.json`)
+        // records how far we got; on (re)start we try to resume
+        // with a Range request — some servers accept ranges on GET
+        // even though the probe said otherwise — and only when the
+        // server refuses (answers 200) do we start over, which is
+        // then surfaced on the task as an explicit note (XDM's
+        // mustStartOver), never a silent truncation. Transient
+        // failures retry with backoff up to the configured budget.
+        let sp = single_state_path(out);
+        let max_attempts = cfg.max_chunk_retries.max(1);
+        let mut attempt: u32 = 0;
         loop {
-            // Sliced reads: pause lands promptly and a silent server
-            // surfaces as an error instead of an eternal hang (a
-            // single-stream download cannot resume, so there is no
-            // retry here — but it must not freeze).
-            let item = match tokio::time::timeout(IO_SLICE, resp.chunk()).await {
-                Ok(v) => v,
-                Err(_) => {
+            attempt += 1;
+            match self
+                .single_attempt(url, out, &sp, &progress, &pause, &cfg)
+                .await
+            {
+                Ok(SingleOutcome::Done) => {
+                    *progress.status.lock().unwrap() = Status::Done;
+                    return Ok(());
+                }
+                Ok(SingleOutcome::Paused) => {
+                    *progress.status.lock().unwrap() = Status::Paused;
+                    return Ok(());
+                }
+                Err(e) => {
                     if pause.load(Ordering::Relaxed) {
                         *progress.status.lock().unwrap() = Status::Paused;
                         return Ok(());
                     }
+                    // Fatal statuses were already bailed as anyhow
+                    // errors with the status in the message; retry
+                    // only transient-looking failures.
+                    let msg = format!("{}", e);
+                    let fatal = msg.contains("returned 4")
+                        || msg.contains(FORBIDDEN_MESSAGE);
+                    if fatal || attempt > max_attempts {
+                        return Err(e);
+                    }
+                    if !sleep_unless_paused(&pause, backoff_for(attempt)).await {
+                        *progress.status.lock().unwrap() = Status::Paused;
+                        return Ok(());
+                    }
+                }
+            }
+        }
+    }
+
+    async fn single_attempt(
+        &self,
+        url: &str,
+        out: &Path,
+        sp: &Path,
+        progress: &Arc<Progress>,
+        pause: &Arc<AtomicBool>,
+        cfg: &EngineConfig,
+    ) -> Result<SingleOutcome> {
+        // Load prior partial state, if any.
+        let prior: Option<SingleState> = std::fs::read_to_string(sp)
+            .ok()
+            .and_then(|t| serde_json::from_str(&t).ok())
+            .filter(|s: &SingleState| s.url == url && s.got > 0);
+        let prior_got = prior.as_ref().map(|s| s.got).unwrap_or(0);
+        let on_disk = std::fs::metadata(out).map(|m| m.len()).unwrap_or(0);
+        let resume_from = if prior_got > 0 && on_disk >= prior_got {
+            prior_got
+        } else {
+            0
+        };
+
+        let mut req = self.client().get(url);
+        if resume_from > 0 {
+            req = req.header(
+                reqwest::header::RANGE,
+                format!("bytes={}-", resume_from),
+            );
+        }
+        let mut resp = req.send().await.context("download request failed")?;
+        let status = resp.status();
+        // Status guard (v2.2, item 6): an error response is not a
+        // file. Before this, a 403/404 on a non-range server was
+        // streamed to disk and reported as a successful (empty or
+        // error-page) download.
+        if status == reqwest::StatusCode::FORBIDDEN {
+            anyhow::bail!("{}", FORBIDDEN_MESSAGE);
+        }
+        if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
+            anyhow::bail!("download request returned {}", status);
+        }
+        let header = |h: reqwest::header::HeaderName| {
+            resp.headers()
+                .get(h)
+                .and_then(|v| v.to_str().ok())
+                .map(|s| s.trim().to_string())
+                .filter(|s| !s.is_empty())
+        };
+        let etag = header(reqwest::header::ETAG);
+        let last_modified = header(reqwest::header::LAST_MODIFIED);
+
+        let mut got: u64;
+        let mut file: File;
+        if status == reqwest::StatusCode::PARTIAL_CONTENT && resume_from > 0 {
+            // Resume accepted — but only if the span really starts
+            // where we asked and the file did not change under us.
+            let range_ok = parse_content_range(resp.headers())
+                .map(|(s, _)| s == resume_from)
+                .unwrap_or(false);
+            let validators_ok = match &prior {
+                Some(p) => validators_match(&p.etag, &p.last_modified, &etag, &last_modified),
+                None => true,
+            };
+            if !range_ok || !validators_ok {
+                progress.set_note(
+                    "سرور ادامه‌ی دانلود را قبول نکرد؛ دانلود از اول شروع شد",
+                );
+                file = File::create(out)?;
+                got = 0;
+            } else {
+                file = File::options().append(true).open(out)?;
+                got = resume_from;
+            }
+        } else {
+            if resume_from > 0 {
+                // We asked for a resume and got a fresh 200: the
+                // server cannot resume. Explicit, not silent (#14).
+                progress.set_note(
+                    "سرور ادامه‌ی دانلود را قبول نکرد؛ دانلود از اول شروع شد",
+                );
+            }
+            file = File::create(out)?;
+            got = 0;
+        }
+        if let Some(t) = resp.content_length() {
+            progress.total.store(got + t, Ordering::Relaxed);
+        }
+        progress.downloaded.store(got, Ordering::Relaxed);
+
+        let save_state = |got: u64,
+                          file: &File,
+                          etag: &Option<String>,
+                          lm: &Option<String>|
+         -> Result<()> {
+            file.sync_all().ok();
+            let st = SingleState {
+                url: url.to_string(),
+                got,
+                total: Some(progress.total.load(Ordering::Relaxed)),
+                etag: etag.clone(),
+                last_modified: lm.clone(),
+            };
+            let text = serde_json::to_string(&st)?;
+            crate::fsutil::atomic_write(sp, text.as_bytes())?;
+            Ok(())
+        };
+
+        let stall = cfg.stall_timeout;
+        let mut last_progress = Instant::now();
+        let mut since_save = 0u64;
+        loop {
+            // Sliced reads: pause lands promptly and a silent
+            // server surfaces as an error instead of an eternal hang.
+            let item = match tokio::time::timeout(IO_SLICE, resp.chunk()).await {
+                Ok(v) => v,
+                Err(_) => {
+                    if pause.load(Ordering::Relaxed) {
+                        save_state(got, &file, &etag, &last_modified)?;
+                        return Ok(SingleOutcome::Paused);
+                    }
                     if last_progress.elapsed() > stall {
+                        save_state(got, &file, &etag, &last_modified)?;
                         anyhow::bail!(
                             "connection stalled (no bytes for {}s)",
                             stall.as_secs()
@@ -836,21 +1560,35 @@ impl Engine {
                     continue;
                 }
             };
-            let chunk = match item? {
-                Some(c) => c,
-                None => break,
+            let chunk = match item {
+                Ok(Some(c)) => c,
+                Ok(None) => break,
+                Err(e) => {
+                    save_state(got, &file, &etag, &last_modified)?;
+                    return Err(anyhow::Error::new(e).context("stream error"));
+                }
             };
             last_progress = Instant::now();
             if pause.load(Ordering::Relaxed) {
-                *progress.status.lock().unwrap() = Status::Paused;
-                return Ok(());
+                save_state(got, &file, &etag, &last_modified)?;
+                return Ok(SingleOutcome::Paused);
             }
-            file.write_all(&chunk)?;
+            file.write_all(&chunk)
+                .map_err(|e| anyhow::anyhow!("disk write failed: {}", e))?;
             got += chunk.len() as u64;
+            since_save += chunk.len() as u64;
             progress.downloaded.store(got, Ordering::Relaxed);
+            if since_save >= 1024 * 1024 {
+                save_state(got, &file, &etag, &last_modified)?;
+                since_save = 0;
+            }
+            if !throttle(progress, cfg.speed_limit_bps, pause).await {
+                save_state(got, &file, &etag, &last_modified)?;
+                return Ok(SingleOutcome::Paused);
+            }
         }
-        *progress.status.lock().unwrap() = Status::Done;
-        Ok(())
+        let _ = std::fs::remove_file(sp);
+        Ok(SingleOutcome::Done)
     }
 }
 
@@ -891,6 +1629,9 @@ async fn worker(
             match best {
                 Some(i) => {
                     ch[i].claimed = true;
+                    // A fresh claim may write to the chunk's end;
+                    // a tail split may lower this mid-flight (#2).
+                    ch[i].claim_to = ch[i].end;
                     Some((i, ch[i].start + ch[i].got, ch[i].end))
                 }
                 None => None,
@@ -938,6 +1679,12 @@ async fn worker(
             ch.get(idx).map(|c| c.got).unwrap_or(0)
         };
         let progressed = got_now > got_before;
+        // Normalize RetryAfter into Retry + a minimum wait, so the
+        // budget/backoff logic below exists exactly once.
+        let (outcome, retry_floor) = match outcome {
+            ClaimOutcome::RetryAfter(e, d) => (ClaimOutcome::Retry(e), d),
+            other => (other, Duration::ZERO),
+        };
         match outcome {
             ClaimOutcome::Done => {
                 // Stream ended. If the chunk is still incomplete and
@@ -985,9 +1732,30 @@ async fn worker(
                     ));
                     return;
                 }
+                let wait = backoff_for(fails).max(retry_floor);
+                if !sleep_unless_paused(&pause, wait).await {
+                    return;
+                }
+            }
+            ClaimOutcome::Forbidden => {
+                // Item 6: a couple of attempts only, then the clear
+                // user-facing message — never the full retry budget.
+                if progressed {
+                    set_fails(&chunks, idx, 0);
+                    continue;
+                }
+                let fails = bump_fails(&chunks, idx);
+                if fails > FORBIDDEN_MAX_ATTEMPTS {
+                    *progress.error.lock().unwrap() =
+                        Some(FORBIDDEN_MESSAGE.to_string());
+                    return;
+                }
                 if !sleep_unless_paused(&pause, backoff_for(fails)).await {
                     return;
                 }
+            }
+            ClaimOutcome::RetryAfter(..) => {
+                unreachable!("normalized into Retry above")
             }
             ClaimOutcome::Fatal(e) => {
                 *progress.error.lock().unwrap() = Some(e);
@@ -995,6 +1763,12 @@ async fn worker(
             }
         }
     }
+}
+
+/// Result of one single-stream attempt (#14).
+enum SingleOutcome {
+    Done,
+    Paused,
 }
 
 enum ClaimOutcome {
@@ -1007,8 +1781,49 @@ enum ClaimOutcome {
     /// Transient failure (network error, stall timeout, 429/5xx):
     /// un-claimed, eligible for a bounded retry with backoff.
     Retry(String),
+    /// Transient failure where the server named its own minimum wait
+    /// (`Retry-After` on 429/503): retry after at least this delay.
+    RetryAfter(String, Duration),
+    /// 403 Forbidden (v2.2, item 6): anti-bot / expired-link refusal.
+    /// The worker applies a much smaller budget than for transient
+    /// errors, then fails with a user-facing message.
+    Forbidden,
     /// Non-retryable failure (404/410/416, disk errors): surface now.
     Fatal(String),
+}
+
+/// 403s get a couple of attempts, not the full transient budget —
+/// an anti-bot wall or an expired signed link does not heal by
+/// hammering, and the user should hear about it quickly (item 6).
+const FORBIDDEN_MAX_ATTEMPTS: u32 = 2;
+
+/// The user-facing task error for a 403 refusal (item 6) — shown in
+/// the GUI instead of a raw status dump.
+const FORBIDDEN_MESSAGE: &str =
+    "سرور دسترسی را رد کرد (403) — ممکن است لینک منقضی شده باشد یا سرور دانلود مستقیم را مسدود کرده باشد";
+
+/// Longest `Retry-After` the engine will honour; beyond this the
+/// normal backoff takes over (a broken or hostile server must not
+/// park a download for hours).
+const RETRY_AFTER_CAP: Duration = Duration::from_secs(120);
+
+/// Parse a `Content-Range: bytes <start>-<end>/<total|*>` header
+/// into (start, end). Anything malformed yields None.
+fn parse_content_range(headers: &reqwest::header::HeaderMap) -> Option<(u64, u64)> {
+    let v = headers.get(reqwest::header::CONTENT_RANGE)?.to_str().ok()?;
+    let v = v.trim().strip_prefix("bytes ")?.trim();
+    let (span, _total) = v.split_once('/')?;
+    let (s, e) = span.split_once('-')?;
+    Some((s.trim().parse().ok()?, e.trim().parse().ok()?))
+}
+
+/// Parse a `Retry-After` header (delta-seconds form only), capped
+/// at [`RETRY_AFTER_CAP`]. The HTTP-date form is not parsed; the
+/// caller falls back to exponential backoff.
+fn parse_retry_after(headers: &reqwest::header::HeaderMap) -> Option<Duration> {
+    let v = headers.get(reqwest::header::RETRY_AFTER)?.to_str().ok()?;
+    let secs: u64 = v.trim().parse().ok()?;
+    Some(Duration::from_secs(secs).min(RETRY_AFTER_CAP))
 }
 
 fn get_fails(chunks: &Arc<Mutex<Vec<ChunkState>>>, idx: usize) -> u32 {
@@ -1143,13 +1958,56 @@ async fn run_claim(
         }
     };
     match resp.status() {
-        reqwest::StatusCode::PARTIAL_CONTENT => {}
+        reqwest::StatusCode::PARTIAL_CONTENT => {
+            // Content-Range validation (v2.2, item 1): the bytes of
+            // this response are about to be written positionally at
+            // `from`. A 206 whose Content-Range names any OTHER span
+            // (a misbehaving server/CDN/proxy answering a different
+            // range than requested) would silently corrupt the file,
+            // chunk by chunk — reject it and never write a byte.
+            match parse_content_range(resp.headers()) {
+                Some((s, e)) if s == from && e == to => {}
+                other => {
+                    unclaim(chunks, idx);
+                    return ClaimOutcome::Retry(format!(
+                        "server answered range {}-{} with mismatched Content-Range {:?}",
+                        from, to, other
+                    ));
+                }
+            }
+        }
         s if s == reqwest::StatusCode::NOT_FOUND
             || s == reqwest::StatusCode::GONE
             || s == reqwest::StatusCode::RANGE_NOT_SATISFIABLE =>
         {
             unclaim(chunks, idx);
             return ClaimOutcome::Fatal(format!("range request returned {}", s));
+        }
+        s if s == reqwest::StatusCode::FORBIDDEN => {
+            // 403 (v2.2, item 6): anti-bot / expired-link refusals do
+            // not heal by hammering — the worker gives it a much
+            // smaller budget than transient errors and then surfaces
+            // a clear, user-facing message.
+            unclaim(chunks, idx);
+            return ClaimOutcome::Forbidden;
+        }
+        s if s == reqwest::StatusCode::TOO_MANY_REQUESTS
+            || s == reqwest::StatusCode::SERVICE_UNAVAILABLE =>
+        {
+            // Honour Retry-After when the server sends one (v2.2,
+            // item 6): backing off on the server's own schedule is
+            // both politer and faster than guessing.
+            let after = parse_retry_after(resp.headers());
+            unclaim(chunks, idx);
+            return match after {
+                Some(d) => ClaimOutcome::RetryAfter(
+                    format!("range request returned {}", s),
+                    d,
+                ),
+                None => {
+                    ClaimOutcome::Retry(format!("range request returned {}", s))
+                }
+            };
         }
         s => {
             unclaim(chunks, idx);
@@ -1191,7 +2049,7 @@ async fn run_claim(
                 continue;
             }
         };
-        let bytes = match item {
+        let mut bytes = match item {
             Ok(Some(b)) => b,
             Ok(None) => break, // stream ended
             Err(e) => {
@@ -1201,6 +2059,27 @@ async fn run_claim(
             }
         };
         last_progress = Instant::now();
+        // Overshoot guard (v2.2, item 1): never accept more bytes
+        // than the validated range holds — a server streaming past
+        // the range end would overwrite the next chunk's span and
+        // over-credit this chunk's `got`. The limit is the chunk's
+        // CURRENT `claim_to` (v2.3, #2): a tail split lowers it
+        // mid-flight, and this claim must stop exactly there so the
+        // split-off remainder is written by its own connection only.
+        {
+            let limit = {
+                let ch = chunks.lock().unwrap();
+                ch.get(idx).map(|c| c.claim_to).unwrap_or(to)
+            };
+            let received = (flushed - from) + buf.len() as u64;
+            let allowed = (limit + 1).saturating_sub(from + received);
+            if allowed == 0 {
+                break; // claim span already complete; extra bytes are junk
+            }
+            if bytes.len() as u64 > allowed {
+                bytes.truncate(allowed as usize);
+            }
+        }
         conn.bytes.fetch_add(bytes.len() as u64, Ordering::Relaxed);
         if pause.load(Ordering::Relaxed) {
             // Bytes already arrived are still valid sequential data —
@@ -1209,6 +2088,9 @@ async fn run_claim(
                 if buf.is_empty() {
                     buf_start = flushed;
                 }
+                progress
+                    .buffered
+                    .fetch_add(bytes.len() as u64, Ordering::Relaxed);
                 buf.extend_from_slice(&bytes);
             } else if write_at(file, &bytes, flushed).is_ok() {
                 let n = bytes.len() as u64;
@@ -1232,24 +2114,40 @@ async fn run_claim(
             return ClaimOutcome::Killed;
         }
         if cfg.ssd_mode {
-            if buf.is_empty() {
-                buf_start = flushed;
-            }
-            buf.extend_from_slice(&bytes);
-            if buf.len() >= cfg.ssd_flush_bytes.max(1) {
-                match flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
-                    Ok(f) => {
-                        flushed = f;
-                        buf_start = flushed;
-                    }
-                    Err(e) => {
-                        unclaim(chunks, idx);
-                        return ClaimOutcome::Fatal(e);
-                    }
+            // Shared buffer budget (#16, v2.3): `ssd_flush_bytes` is
+            // the TOTAL across all connections of this download, not
+            // a per-connection threshold. Incoming bytes are fed in
+            // ≤64 KiB sub-slices; whenever the SHARED buffered total
+            // reaches the budget, this connection flushes its own
+            // buffer. Provable peak: budget + 64 KiB × connections.
+            let mut rest = &bytes[..];
+            while !rest.is_empty() {
+                let take = rest.len().min(64 * 1024);
+                if buf.is_empty() {
+                    buf_start = flushed + buf.len() as u64;
                 }
-                if !throttle(progress, cfg.speed_limit_bps, pause).await {
-                    unclaim(chunks, idx);
-                    return ClaimOutcome::Paused;
+                buf.extend_from_slice(&rest[..take]);
+                progress
+                    .buffered
+                    .fetch_add(take as u64, Ordering::Relaxed);
+                rest = &rest[take..];
+                if progress.buffered.load(Ordering::Relaxed)
+                    >= cfg.ssd_flush_bytes.max(1) as u64
+                {
+                    match flush_buffer(file, &mut buf, buf_start, progress, chunks, idx) {
+                        Ok(f) => {
+                            flushed = f;
+                            buf_start = flushed;
+                        }
+                        Err(e) => {
+                            unclaim(chunks, idx);
+                            return ClaimOutcome::Fatal(e);
+                        }
+                    }
+                    if !throttle(progress, cfg.speed_limit_bps, pause).await {
+                        unclaim(chunks, idx);
+                        return ClaimOutcome::Paused;
+                    }
                 }
             }
         } else {
@@ -1306,6 +2204,25 @@ fn flush_buffer(
     if buf.is_empty() {
         return Ok(buf_start);
     }
+    // Tail split (#2): never write past the chunk's current
+    // `claim_to` — bytes beyond it belong to the split-off chunk,
+    // whose own connection refetches them.
+    let held = buf.len() as u64;
+    {
+        let ch = chunks.lock().unwrap();
+        if let Some(c) = ch.get(idx) {
+            let allowed = (c.claim_to + 1).saturating_sub(buf_start) as usize;
+            if buf.len() > allowed {
+                buf.truncate(allowed);
+            }
+        }
+    }
+    // SSD accounting (#16): everything that was held leaves the
+    // shared buffer pool, including any split-truncated tail.
+    progress.buffered.fetch_sub(held, Ordering::Relaxed);
+    if buf.is_empty() {
+        return Ok(buf_start);
+    }
     write_at(file, buf, buf_start).map_err(|_| "disk write failed".to_string())?;
     let n = buf.len() as u64;
     progress.downloaded.fetch_add(n, Ordering::Relaxed);
@@ -1317,9 +2234,198 @@ fn flush_buffer(
     Ok(buf_start + n)
 }
 
+/// Tail splitting (#2, v2.3) — XDM's `splitChuck` / TailRacer idea
+/// with ABDM's safe-zone discipline: when no unclaimed chunk exists
+/// but a worker slot is free, halve the claimed chunk with the
+/// largest remaining span. The running connection keeps
+/// `[start, mid)` — its `claim_to` is lowered so `run_claim` stops
+/// exactly at the split point — and the remainder becomes a new
+/// unclaimed chunk for the idle worker. Each side keeps at least
+/// 1 MiB, so a split is always worth a fresh connection. Disabled in
+/// SSD mode (the same no-churn reasoning as the lazy killer).
+fn maybe_split_tail(
+    chunks: &Arc<Mutex<Vec<ChunkState>>>,
+    progress: &Arc<Progress>,
+    cfg: &EngineConfig,
+) {
+    if !cfg.tail_split || cfg.ssd_mode {
+        return;
+    }
+    const MIN_SIDE: u64 = 1024 * 1024;
+    let mut ch = chunks.lock().unwrap();
+    let mut best: Option<usize> = None;
+    let mut best_rem = 0u64;
+    for (i, c) in ch.iter().enumerate() {
+        let len = c.end - c.start + 1;
+        if c.claimed && c.got < len {
+            let rem = len - c.got;
+            if rem > best_rem {
+                best_rem = rem;
+                best = Some(i);
+            }
+        }
+    }
+    let Some(i) = best else { return };
+    if best_rem < 2 * MIN_SIDE {
+        return;
+    }
+    let half = best_rem / 2;
+    let (mid, old_end) = {
+        let c = &ch[i];
+        (c.start + c.got + half, c.end)
+    };
+    let new_chunk = ChunkState {
+        start: mid,
+        end: old_end,
+        got: 0,
+        claimed: false,
+        fails: 0,
+        claim_to: old_end,
+    };
+    ch[i].end = mid - 1;
+    ch[i].claim_to = mid - 1;
+    ch.push(new_chunk);
+    progress.splits.fetch_add(1, Ordering::Relaxed);
+}
+
 fn unclaim(chunks: &Arc<Mutex<Vec<ChunkState>>>, idx: usize) {
     let mut ch = chunks.lock().unwrap();
     if let Some(c) = ch.get_mut(idx) {
         c.claimed = false;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use reqwest::header::HeaderMap;
+
+    // — Item 3: filename sanitization —
+
+    #[test]
+    fn sanitize_strips_path_traversal() {
+        assert_eq!(sanitize_filename("../../evil.exe"), "evil.exe");
+        assert_eq!(sanitize_filename("..\\..\\evil.exe"), "evil.exe");
+        assert_eq!(sanitize_filename("/etc/passwd"), "passwd");
+        assert_eq!(sanitize_filename("C:\\Windows\\evil.exe"), "evil.exe");
+        assert_eq!(sanitize_filename(".."), "download.bin");
+        assert_eq!(sanitize_filename("."), "download.bin");
+        assert_eq!(sanitize_filename(""), "download.bin");
+        assert_eq!(sanitize_filename("normal file.mp4"), "normal file.mp4");
+        assert_eq!(sanitize_filename("\"quoted.zip\""), "quoted.zip");
+    }
+
+    #[test]
+    fn content_disposition_names_are_sanitized() {
+        // Hostile header: the name must land INSIDE the download dir.
+        let cd = "attachment; filename=\"../../evil.exe\"";
+        assert_eq!(
+            filename_from_content_disposition(cd).as_deref(),
+            Some("evil.exe")
+        );
+        let cd = "attachment; filename=/abs/path/movie.mkv";
+        assert_eq!(
+            filename_from_content_disposition(cd).as_deref(),
+            Some("movie.mkv")
+        );
+        // RFC 5987 form wins and is percent-decoded.
+        let cd = "attachment; filename*=UTF-8''%D9%81%DB%8C%D9%84%D9%85.mp4";
+        assert_eq!(
+            filename_from_content_disposition(cd).as_deref(),
+            Some("فیلم.mp4")
+        );
+        assert_eq!(filename_from_content_disposition("inline"), None);
+    }
+
+    // — Item 1: Content-Range parsing —
+
+    #[test]
+    fn content_range_parses_exact_span() {
+        let mut h = HeaderMap::new();
+        h.insert(
+            reqwest::header::CONTENT_RANGE,
+            "bytes 100-199/4096".parse().unwrap(),
+        );
+        assert_eq!(parse_content_range(&h), Some((100, 199)));
+        let mut h2 = HeaderMap::new();
+        h2.insert(
+            reqwest::header::CONTENT_RANGE,
+            "bytes 0-0/*".parse().unwrap(),
+        );
+        assert_eq!(parse_content_range(&h2), Some((0, 0)));
+        assert_eq!(parse_content_range(&HeaderMap::new()), None);
+    }
+
+    // — Item 6: Retry-After parsing —
+
+    #[test]
+    fn retry_after_parses_seconds_and_caps() {
+        let mut h = HeaderMap::new();
+        h.insert(reqwest::header::RETRY_AFTER, "3".parse().unwrap());
+        assert_eq!(parse_retry_after(&h), Some(Duration::from_secs(3)));
+        let mut h2 = HeaderMap::new();
+        h2.insert(reqwest::header::RETRY_AFTER, "99999".parse().unwrap());
+        assert_eq!(parse_retry_after(&h2), Some(RETRY_AFTER_CAP));
+        // HTTP-date form is deliberately not parsed.
+        let mut h3 = HeaderMap::new();
+        h3.insert(
+            reqwest::header::RETRY_AFTER,
+            "Wed, 21 Oct 2015 07:28:00 GMT".parse().unwrap(),
+        );
+        assert_eq!(parse_retry_after(&h3), None);
+    }
+
+    // — Item 7: proxy resolution mirrors the client builder —
+
+    #[test]
+    fn resolved_proxy_mirrors_engine_modes() {
+        let e = Engine::new().expect("engine");
+        e.apply_proxy("http", "127.0.0.1:8080", "");
+        assert_eq!(
+            e.resolved_proxy_url().as_deref(),
+            Some("http://127.0.0.1:8080")
+        );
+        e.apply_proxy("socks5", "socks5://127.0.0.1:1080", "");
+        assert_eq!(
+            e.resolved_proxy_url().as_deref(),
+            Some("socks5://127.0.0.1:1080")
+        );
+        e.apply_proxy("http", "", "");
+        assert_eq!(e.resolved_proxy_url(), None);
+        e.apply_proxy("none", "127.0.0.1:8080", "");
+        assert_eq!(e.resolved_proxy_url(), None);
+    }
+
+    // — Items 2 + 4: validator comparison —
+
+    #[test]
+    fn resume_validators_require_agreement_when_both_present() {
+        let a = Some("\"v1\"".to_string());
+        let b = Some("\"v2\"".to_string());
+        assert!(validators_match(&a, &None, &a, &None));
+        assert!(!validators_match(&a, &None, &b, &None));
+        // Missing on either side proves nothing.
+        assert!(validators_match(&a, &None, &None, &None));
+        assert!(validators_match(&None, &None, &b, &None));
+    }
+
+    #[test]
+    fn mirror_must_prove_what_origin_publishes() {
+        let info = |etag: Option<&str>, lm: Option<&str>| ProbeInfo {
+            size: Some(10),
+            ranges: true,
+            name: "f".into(),
+            etag: etag.map(|s| s.to_string()),
+            last_modified: lm.map(|s| s.to_string()),
+            status: 206,
+        };
+        let origin = info(Some("\"x\""), None);
+        assert!(mirror_validators_ok(&origin, &info(Some("\"x\""), None)));
+        assert!(!mirror_validators_ok(&origin, &info(Some("\"y\""), None)));
+        // Origin publishes an ETag, mirror presents none: not admitted.
+        assert!(!mirror_validators_ok(&origin, &info(None, None)));
+        // Origin publishes nothing: size+ranges is all anyone can check.
+        let bare = info(None, None);
+        assert!(mirror_validators_ok(&bare, &info(None, None)));
     }
 }

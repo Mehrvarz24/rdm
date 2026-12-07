@@ -42,6 +42,8 @@ struct TaskSnapshot {
     /// "running" | "paused" | "done" | "error"
     state: String,
     error: Option<String>,
+    /// Raw error string behind the friendly `error` (#20, v2.3).
+    error_raw: Option<String>,
     total: u64,
     downloaded: u64,
     pct: f64,
@@ -96,9 +98,11 @@ fn snapshot(task: &Arc<Task>) -> TaskSnapshot {
             Status::Paused => "paused",
             Status::Done => "done",
             Status::Error => "error",
+            Status::Queued => "queued",
         }
         .to_string(),
         error: st.error.lock().unwrap().clone(),
+        error_raw: st.error_raw.lock().unwrap().clone(),
         total,
         downloaded,
         pct: st.pct(),

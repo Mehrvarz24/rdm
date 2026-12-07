@@ -140,9 +140,23 @@ impl DedupeIndex {
         self.save()
     }
 
+    /// The recorded (sha256, size) for a URL, if the index has one
+    /// (#5, v2.3): lets the completion path detect that a URL which
+    /// previously produced file A now produced a different file B of
+    /// the same size — the silent-corruption case plain HTTP cannot
+    /// otherwise catch.
+    pub fn hash_for_url(&self, url: &str) -> Option<(String, u64)> {
+        self.entries
+            .iter()
+            .find(|e| e.url.as_deref() == Some(url))
+            .map(|e| (e.sha256.clone(), e.size))
+    }
+
     fn save(&self) -> Result<()> {
         let text = serde_json::to_string_pretty(&self.entries)?;
-        std::fs::write(&self.file, text)?;
+        // Atomic (v2.3, pitfall #9): a crash mid-write used to leave
+        // a torn index that the next open silently treated as empty.
+        crate::fsutil::atomic_write(&self.file, text.as_bytes())?;
         Ok(())
     }
 }

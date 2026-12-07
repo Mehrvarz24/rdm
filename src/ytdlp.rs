@@ -102,6 +102,7 @@ pub async fn download(
     opts: &VideoOptions,
     pause: Arc<AtomicBool>,
     progress: Arc<VideoProgress>,
+    proxy: Option<String>,
 ) -> Result<PathBuf> {
     std::fs::create_dir_all(dir)?;
 
@@ -146,6 +147,13 @@ pub async fn download(
     if let Some(fd) = &ffmpeg_dir {
         args.push("--ffmpeg-location".into());
         args.push(fd.display().to_string());
+    }
+    // Item 7 (v2.2): route yt-dlp through the app's proxy (already
+    // resolved by the caller the same way the HTTP engine resolves
+    // it). No proxy configured -> no argument, yt-dlp goes direct.
+    if let Some(p) = &proxy {
+        args.push("--proxy".into());
+        args.push(p.clone());
     }
     if opts.format == "audio" {
         args.push("-x".into());

@@ -169,6 +169,11 @@ async fn cli_download(
                 &vopts,
                 Arc::new(AtomicBool::new(false)),
                 vp,
+                // Same proxy resolution the CLI's HTTP engine uses
+                // (system/env mode; the CLI applies no settings).
+                Engine::new()
+                    .ok()
+                    .and_then(|e| e.resolved_proxy_url()),
             )
             .await
             {

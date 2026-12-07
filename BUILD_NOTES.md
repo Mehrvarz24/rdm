@@ -708,3 +708,259 @@ pause/resume):
 
 Verified: `cargo build --release` green; `cargo test --release`
 all green (lib unit tests, live_progress x2, stall_recovery).
+
+## Fix round v2.2 (2026-12-07) — the 7 exposed pitfalls from rdm-research/CODE_AND_ISSUES.md
+
+All 7 items from the code+issues audit (checklist #6, #7, #15, #5/#8,
+#11, #13, #12) are fixed. Per item:
+
+1. **Content-Range validation (checklist #6) — FIXED.** `run_claim`
+   now parses the 206 response's `Content-Range` and requires it to
+   match the requested span EXACTLY (start and end); a mismatch (or a
+   missing/malformed header) is a transient Retry and not one byte is
+   written. An overshoot guard also truncates any bytes a server
+   streams past the validated range end, so the next chunk's span can
+   never be overwritten. Test: `wrong_range_206_is_rejected_never_written`
+   (local server answers every range request shifted by +4096; the
+   download fails and the output file stays preallocated zeros).
+2. **Resume integrity (checklist #7) — FIXED.** `ResumeState` now
+   stores `etag` + `last_modified` captured by the new
+   `Engine::probe_full` (serde defaults keep pre-v2.2 sidecars
+   readable). On resume the origin is re-probed; when a validator is
+   present on both sides and changed, the sidecar is deleted, a diag
+   log line records why, and the download restarts fresh — no more
+   old+new splices. Test: `resume_discards_sidecar_when_etag_changes`
+   (server swaps content + ETag at the same size mid-pause; the
+   final file equals the NEW content byte for byte).
+3. **Content-Disposition sanitization (checklist #15) — FIXED.**
+   One filter for every suggested filename: `sanitize_filename`
+   keeps only the last path component (`/` and `\`), maps unsafe
+   characters to `_`, and falls back to `download.bin`. `probe_full`
+   applies it to CD names (previously joined RAW — a hostile server
+   could escape the download folder) and now also understands the
+   RFC 5987 `filename*=` form with percent-decoding. Tests: unit
+   tests for traversal inputs + `hostile_content_disposition_is_sanitized`
+   (`filename="../../evil.exe"` lands at `<dir>/evil.exe`).
+4. **Mirror admission + completion trust (checklist #8 + #5) —
+   FIXED / VERIFIED.** Mirrors must now match the origin's ETag /
+   Last-Modified for every validator the origin publishes (a mirror
+   presenting none, or a different value, is rejected — size-only
+   admission remains only when the origin publishes nothing). Test:
+   `mirror_with_mismatched_validators_is_rejected` (bad mirror:
+   mirrors_used stays 1 and content is the origin's; good mirror:
+   admitted, 2). Completion trust was audited: EVERY
+   `DedupeIndex::record` call site (tasks.rs completion handler,
+   rdm-cli download + dedupe commands) already sits inside
+   `if let Ok(hash) = hash_file(...)` — no path records a file
+   without its computed SHA-256; no change needed there.
+5. **Concurrency limit / queue (checklist #13) — FIXED.** The
+   Manager caps simultaneously running tasks at `max_active`
+   (default 3) across ALL kinds (HTTP, video, torrent — the gate is
+   in the shared `Manager::run`). Excess tasks park as the new
+   `Status::Queued`, shown in the GUI with a «تو صف دانلود / Queued»
+   badge and a Queued detail status (snapshot state string
+   `"queued"`), and auto-start FIFO via `pump_queue` when a run
+   ends, a cap is raised, or a task is resumed. Wired end to end:
+   new Settings field `max_concurrent` (0 = default 3) + a settings
+   select («تعداد دانلود هم‌زمان») bound like the other fields —
+   no decorative control. Pausing a queued task parks it as Paused;
+   the pump skips paused/removed tasks. Test:
+   `concurrency_cap_queues_excess_tasks` (cap 2, 4 tasks: exactly 2
+   Running + 2 Queued after the adds, cap never exceeded, all
+   complete with full bytes).
+6. **403 handling (checklist #11) — FIXED.** 403 is its own claim
+   outcome (`ClaimOutcome::Forbidden`): at most 2 attempts per chunk
+   (not the full transient budget of 10), then the task fails with
+   the user-facing message «سرور دسترسی را رد کرد (403) — ممکن است
+   لینک منقضی شده باشد یا سرور دانلود مستقیم را مسدود کرده باشد»
+   instead of a raw status dump. `Retry-After` on 429/503 is parsed
+   (delta-seconds form, capped at 120 s) and honoured as a floor on
+   the retry backoff. Adjacent hole closed in the same item:
+   `download_single` never checked the response status, so a
+   403/404 on a non-range server was saved as a successful empty
+   download — it now bails (403 → the same user-facing message).
+   Tests: `forbidden_fails_fast_with_clear_message` (blanket 403),
+   `forbidden_chunks_fail_fast_with_clear_message` (probe passes,
+   chunks 403; both assert the message and < 25 s against a
+   > 1-minute full-budget burn), `retry_after_503_then_success`,
+   plus a parser unit test. (The HTTP-date form of Retry-After is
+   deliberately not parsed; exponential backoff covers it.)
+7. **yt-dlp proxy (checklist #12) — FIXED.** New
+   `Engine::resolved_proxy_url()` resolves the effective proxy
+   exactly the way `build_client` does (manual mode → configured
+   address with scheme; system → first non-empty proxy env var;
+   none/empty → None). `Manager::run_video` passes it to
+   `ytdlp::download`, which appends `--proxy <addr>` when present
+   (the CLI passes its own engine's resolution). Unit test:
+   `resolved_proxy_mirrors_engine_modes`. Torrents still bypass the
+   proxy by nature (noted in the audit; unchanged).
+
+Also: `Settings::apply` now takes `&Arc<Manager>` (both Tauri call
+sites already held one) so applying settings can pump the queue.
+
+Verified: `cargo build --release` green; frontend script extracted
+and `node --check` OK; `cargo test --release` ALL green — 9 lib
+unit tests (6 new: sanitize x2, Content-Range, Retry-After,
+validators x2, proxy), live_progress x2, queue_limit x1,
+range_resume x7 (all new), stall_recovery x1. The src-tauri shell
+change is one added match arm (`Status::Queued => "queued"`); its
+compile check is the Windows CI build, as in previous rounds (the
+local `cargo check` was still walking the dependency tree when
+stopped).
+
+## Fix round v2.3 (2026-12-07) — all-22 pitfalls pass
+
+Amir's order: every one of the 22 checklist items from
+`rdm-research/CODE_AND_ISSUES.md`, including re-auditing the ones
+marked GUARDED ("some of those still bite"). Built on the v2.2
+round above (items #5/#6/#7/#8/#11/#12/#13/#15 in checklist
+numbering were already landed in the working tree; audited, kept,
+and completed where partial). New tests live in
+`tests/pitfalls_v23.rs` (8 tests). Full suite after this round:
+**28 tests, all green** (9 lib + 2 live_progress + 8 pitfalls_v23 +
+1 queue_limit + 7 range_resume + 1 stall_recovery); root
+`cargo build --release` green; src-tauri `cargo check` green;
+frontend `node --check` OK.
+
+**Re-audit downgrade (the headline): #21 speed cap was GUARDED on
+code-read only — it had never been measured.** It is now covered
+by a runtime test (below) and holds. No other GUARDED item was
+downgraded; two were strengthened (#4, #19).
+
+Per item (checklist numbering):
+
+1. **Uniform stall — GUARDED, re-verified.** Stall watchdog +
+   sliced I/O unchanged; `tests/stall_recovery.rs` still green.
+2. **Slow tail — FIXED (flagship).** Tail splitting à la XDM
+   `splitChuck`/TailRacer + ABDM safe-zone: `ChunkState.claim_to`
+   bounds the running claim; the supervisor (`maybe_split_tail`)
+   halves the largest claimed remainder (each side ≥ 1 MiB) when a
+   worker slot is free and nothing is unclaimed; `run_claim`
+   re-reads `claim_to` per network slice and truncates at it, and
+   `flush_buffer` never writes past it — two connections can never
+   write the same span. Disabled in SSD mode. Test
+   `tail_split_beats_unsplit_baseline`: same throttled server, split
+   run finishes in < 72% of the unsplit time, ≥ 1 split recorded,
+   content exact in both runs.
+3. **Progress display — video leg FIXED.** `run_video`'s detached
+   poll task is deleted; the job publishes `Arc<VideoProgress>` on
+   the task (`Task::live_video`) and `Task::sync_live` copies it
+   synchronously at snapshot time — the same model as HTTP since
+   v2.1.2. HTTP leg re-verified (live_progress tests green).
+   Code-verified; no yt-dlp runtime test in the sandbox.
+4. **Wrongly-complete files — GUARDED, strengthened.** Added
+   XDM's `piecesMakeUpFile` check: a resume sidecar whose chunk
+   map does not exactly tile `[0, total)` (gaps/overlaps/impossible
+   `got`) is now discarded instead of resumed (`chunks_tile`).
+   Dedupe sidecar rule (partial ≠ duplicate) re-verified.
+5. **No end-to-end integrity — hardened as far as HTTP allows.**
+   Two additions: (a) completion cross-check — when a finished
+   download's URL already has a dedupe-index entry with the SAME
+   size but a DIFFERENT hash, the task is flagged Error with the
+   explanation «فایل دانلودشده با نسخه‌ی قبلی همین لینک فرق دارد»
+   and the raw hashes in `error_raw` (test
+   `changed_file_same_size_is_flagged`, Manager level); (b) the
+   engine sets an honesty note on mirror/resumed completions:
+   no server checksum exists, integrity unverifiable. Plain HTTP
+   offers no stronger primitive — stated plainly, this item is
+   mitigated, not solved.
+6. **Content-Range validation — v2.2, re-verified** (range_resume
+   tests green, incl. wrong-range rejection).
+7. **Resume splices changed file — v2.2 + v2.3.** Validators
+   (ETag/Last-Modified) from v2.2; v2.3 adds the tiling check (#4)
+   and surfaces the restart on the task as a note («فایل روی سرور
+   عوض شده بود؛ دانلود از اول شروع شد») instead of log-only.
+8. **Mirror admission — v2.2, re-verified** (validator match
+   required when the origin publishes validators; test green).
+9. **Atomic persistence — FIXED everywhere.** New `src/fsutil.rs`
+   `atomic_write` (tmp + rename, Windows remove+rename fallback,
+   torn-tmp unit test). Routed through it: engine `.rdm.json`
+   sidecar (periodic flush AND pause path), `Settings::save_to`,
+   `DedupeIndex::save`. tasks.json was already atomic. A valid
+   prior state can no longer be replaced by a torn one.
+10. **Lost download list — GUARDED + wart FIXED.** Restore already
+    worked; the Content-Disposition wart is fixed: paused-restore
+    now falls back to `sidecar_progress_for_url` (scans the
+    directory's sidecars, which record the URL) and adopts the
+    real file path, instead of only trying the URL-derived name.
+11. **403 / anti-bot — v2.2 mostly; still PARTIAL.** 403 fast-fail
+    with the Persian message + Retry-After honoured (v2.2, tests
+    green). Still open: no cookie/referer import and the UA is
+    still `RDM/0.1` — a cookie-walled server will still refuse;
+    stated plainly rather than papered over.
+12. **Proxy for yt-dlp — v2.2, re-verified** (`resolved_proxy_url`
+    + unit test). Torrents bypass proxy by nature (unchanged).
+13. **Concurrency limit — v2.2, re-verified.** Manager cap
+    (default 3, Settings-wired, `Status::Queued`, FIFO pump;
+    queue_limit test green).
+14. **Single-stream downloads — FIXED.** New sidecar
+    `<file>.rdm-single.json` (url/got/total/validators, atomic
+    writes, saved on pause/stall/error and every 1 MiB). On start,
+    a Range resume is attempted and accepted only with a matching
+    Content-Range start AND unchanged validators; otherwise the
+    restart is explicit — the task carries the note «سرور ادامه‌ی
+    دانلود را قبول نکرد؛ دانلود از اول شروع شد» (XDM mustStartOver
+    pattern). Transient failures retry with backoff up to the
+    configured budget; 4xx stays fatal. Tests:
+    `single_stream_resumes_via_range_when_server_allows` (server
+    range log proves a real resume) and
+    `single_stream_start_over_is_explicit`.
+15. **Content-Disposition traversal — v2.2 + v2.3 hardening.**
+    Sanitizer from v2.2 (traversal + RFC 5987, tests green); v2.3
+    adds Windows device names (CON/NUL/COM1… get a `_` prefix) and
+    a 200-char cap preserving the extension.
+16. **SSD buffer budget — FIXED.** `ssd_flush_bytes` is now a
+    TOTAL budget shared by all connections: `Progress.buffered`
+    accounts every buffered byte; connections feed ≤ 64 KiB
+    sub-slices and flush their own buffer when the SHARED total
+    reaches the budget. Provable peak = budget + 64 KiB ×
+    connections (was budget × workers). Test
+    `ssd_buffer_budget_is_total_not_per_connection` samples
+    `buffered_bytes()` through an 8-worker SSD download and
+    asserts the bound.
+17. **Preallocation freeze — FIXED, partially tested.**
+    `Engine::preallocate`: when the target filesystem fills sparse
+    gaps (FAT/exFAT), grow in 512 KiB steps with yields between
+    steps instead of one blocking `set_len`. Detection:
+    `fs_fills_gaps` — Windows queries the volume's filesystem name
+    (GetVolumePathNameW/GetVolumeInformationW); non-Windows reads
+    /proc/self/mounts. `EngineConfig::force_step_alloc` drives the
+    stepped path in tests (`stepped_preallocation_completes`,
+    content-exact). The Windows/FAT branch is code-guarded, NOT
+    runtime-tested (no FAT volume in the sandbox) — stated plainly.
+18. **Stuck-at-99% accounting — GUARDED, re-verified by code
+    read.** Completion requires every chunk's `got` to cover its
+    span; the split work (#2) preserves this because `claim_to`
+    clamping keeps `got ≤ len` per chunk and splits push exact
+    remainders (tiling invariant also enforced on resume, #4).
+    No separate runtime test; the tail-split and resume tests
+    exercise the accounting end to end.
+19. **Disk-full discovered late — GUARDED, one gap closed.**
+    `categorize_file` cross-volume moves now fall back to
+    copy+delete instead of silently leaving the file behind.
+    Early ENOSPC pre-flight is still not done, and a runtime
+    disk-full test was NOT feasible in this sandbox (no tiny tmpfs
+    available; RLIMIT_FSIZE raises SIGXFSZ instead of returning
+    ENOSPC) — code-verified only, stated plainly.
+20. **Raw unexplained errors — FIXED.** `tasks::explain_error`
+    maps raw errors to short Persian explanations (403/404/410/
+    416/401/429/5xx, disk-full, stall, timeout, connect/DNS,
+    early-close, integrity) with a generic fallback pointing at
+    the detail view. The task shows the friendly text; the raw
+    string is kept in `TaskState.error_raw`, persisted in
+    tasks.json, exposed in the Tauri snapshot, and shown in the
+    detail view («خطای فنی» row, only when present). Unit test
+    `error_explanations_are_human_readable`.
+21. **Speed cap — was code-read only; NOW RUNTIME-VERIFIED.**
+    Test `speed_cap_bounds_measured_rate`: 4 MiB at a 1 MiB/s cap
+    takes ≥ 3.0 s and the measured average stays ≤ cap × 1.45.
+    The cap holds; no code change needed.
+22. **Wrapper/daemon reconciliation — GUARDED, re-verified.**
+    Single-process architecture (Tauri shell + in-process Manager)
+    means there is no second state owner to reconcile with;
+    persistence is one atomic tasks.json. Nothing to change.
+
+Note on landing: the v2.2 and v2.3 rounds were built back-to-back
+in the same working tree (v2.2 landed uncommitted while v2.3 was
+in flight), so the git history carries them in one combined
+commit; the per-round sections above keep the attribution exact.

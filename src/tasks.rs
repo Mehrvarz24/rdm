@@ -21,6 +21,12 @@
 //!   and the GUI. `run_http` also reports completion explicitly, so
 //!   a resume that races a pause wind-down restarts the run instead
 //!   of being swallowed.
+//! - **Concurrency queue (v2.2, item 5):** at most `max_active`
+//!   tasks (default 3, from Settings) run at once across all kinds;
+//!   the rest park as `Status::Queued` and auto-start FIFO as slots
+//!   free (`Manager::pump_queue`).
+//! - **Video proxy (v2.2, item 7):** video downloads pass the
+//!   engine's resolved proxy to yt-dlp (`--proxy`).
 
 use crate::engine::{Engine, EngineConfig, Progress, Status};
 use crate::torrent::{TorrentJob, TorrentOpts, TorrentProgress};
@@ -88,6 +94,10 @@ pub struct TaskState {
     pub speed_bps: Mutex<f64>,
     pub status: Mutex<Status>,
     pub error: Mutex<Option<String>>,
+    /// The raw engine/tool error behind `error` (#20, v2.3): the
+    /// task shows the short human-readable explanation; the detail
+    /// view can still show the raw string for debugging.
+    pub error_raw: Mutex<Option<String>>,
     pub path: Mutex<Option<PathBuf>>,
     pub workers: AtomicUsize,
     /// Per-chunk completion fractions mirrored from engine Progress.
@@ -111,6 +121,7 @@ impl TaskState {
             speed_bps: Mutex::new(0.0),
             status: Mutex::new(Status::Running),
             error: Mutex::new(None),
+            error_raw: Mutex::new(None),
             path: Mutex::new(None),
             workers: AtomicUsize::new(0),
             segments: Mutex::new(Vec::new()),
@@ -152,6 +163,11 @@ pub struct Task {
     /// every poll, so the GUI can never sit on stale numbers while
     /// the engine is moving bytes (v2.1.2).
     pub live: Mutex<Option<Arc<Progress>>>,
+    /// Live yt-dlp progress of the running video download (video
+    /// tasks only, set for the duration of `run_video`). Same
+    /// publish-and-sync model as `live` (#3, v2.3): before this, a
+    /// detached poll task copied the numbers and could be lost.
+    pub live_video: Mutex<Option<Arc<crate::ytdlp::VideoProgress>>>,
     /// Set by remove(): background loops must stop touching this task.
     pub removed: Arc<AtomicBool>,
     /// A run() future is currently active for this task.
@@ -183,6 +199,7 @@ impl Task {
             entry: None,
             torrent_job: Mutex::new(None),
             live: Mutex::new(None),
+            live_video: Mutex::new(None),
             removed: Arc::new(AtomicBool::new(false)),
             running: Arc::new(AtomicBool::new(false)),
             revived: Arc::new(AtomicBool::new(false)),
@@ -198,6 +215,34 @@ impl Task {
     /// cannot be lost with a detached background task. No-op when no
     /// HTTP download is running for this task.
     pub fn sync_live(&self) {
+        // Video leg (#3): same model as HTTP below — run_video
+        // publishes an Arc<VideoProgress> on the task and snapshots
+        // copy from it here, synchronously. (Before v2.3 a detached
+        // poll task did this copying; if it died, the GUI froze.)
+        // Status is NOT touched: the run() wrapper owns it.
+        if let Some(vp) = self.live_video.lock().unwrap().clone() {
+            let st = &self.state;
+            let note = vp.note.lock().unwrap().clone();
+            if !note.is_empty() {
+                *st.note.lock().unwrap() = Some(note);
+            }
+            let total_b = *vp.total_bytes.lock().unwrap();
+            if total_b > 0 {
+                st.total.store(total_b, Ordering::Relaxed);
+                st.downloaded
+                    .store(*vp.downloaded_bytes.lock().unwrap(), Ordering::Relaxed);
+            } else {
+                st.total.store(100, Ordering::Relaxed);
+                st.downloaded
+                    .store(*vp.pct.lock().unwrap() as u64, Ordering::Relaxed);
+            }
+            *st.speed_bps.lock().unwrap() = *vp.speed_bps.lock().unwrap();
+            let title = vp.title.lock().unwrap().clone();
+            if !title.is_empty() {
+                *st.name.lock().unwrap() = title;
+            }
+            return;
+        }
         let progress = match self.live.lock().unwrap().clone() {
             Some(p) => p,
             None => return,
@@ -215,6 +260,14 @@ impl Task {
             .store(progress.lazy_kills.load(Ordering::Relaxed), Ordering::Relaxed);
         let segs = progress.segments.lock().unwrap().clone();
         *st.segments.lock().unwrap() = segs;
+        // Engine note (#5/#7/#14): restart/integrity information the
+        // engine wants on the task. First note wins on both sides.
+        if let Some(n) = progress.note.lock().unwrap().clone() {
+            let mut tn = st.note.lock().unwrap();
+            if tn.is_none() {
+                *tn = Some(n);
+            }
+        }
         // Status: terminal engine states always win; an engine that
         // is still Running must never un-pause a task the user (or
         // the restore path) parked as Paused.
@@ -222,7 +275,9 @@ impl Task {
         let mut cur = st.status.lock().unwrap();
         match ps {
             Status::Done | Status::Error | Status::Paused => *cur = ps,
-            Status::Running => {
+            // The engine never reports Queued (only the Manager parks
+            // tasks in it); treat it like Running defensively.
+            Status::Running | Status::Queued => {
                 if *cur != Status::Paused {
                     *cur = Status::Running;
                 }
@@ -253,9 +308,20 @@ pub struct Manager {
     pub auto_resume: Arc<AtomicBool>,
     /// On HTTP failure, search for a replacement copy automatically.
     pub auto_revive: Arc<AtomicBool>,
+    /// Concurrency cap (v2.2, item 5): how many tasks may run at
+    /// once across ALL kinds. Tasks beyond the cap park as
+    /// `Status::Queued` and auto-start FIFO as slots free — before
+    /// this, every added task started immediately at full worker
+    /// count and N tasks saturated the link/disk together.
+    pub max_active: Arc<AtomicUsize>,
+    /// Runs currently holding a concurrency slot.
+    active_runs: Arc<AtomicUsize>,
     /// Where tasks.json lives (set by enable_persistence).
     persist_path: Mutex<Option<PathBuf>>,
 }
+
+/// Default concurrency cap when the setting is unset (item 5).
+pub const DEFAULT_MAX_ACTIVE: usize = 3;
 
 pub fn category_for(path: &Path) -> Option<&'static str> {
     let ext = path
@@ -274,6 +340,61 @@ pub fn category_for(path: &Path) -> Option<&'static str> {
     })
 }
 
+/// Map a raw engine/tool error to a short user-facing explanation
+/// (#20, v2.3). The raw string is kept separately on the task
+/// (`error_raw`) for the detail view. Messages that are already
+/// user-facing (the engine's 403 text) pass through unchanged.
+pub fn explain_error(raw: &str) -> String {
+    let r = raw;
+    if r.contains("سرور دسترسی را رد کرد") {
+        return r.to_string();
+    }
+    if r.contains("403") {
+        return "سرور دسترسی را رد کرد (403) — لینک ممکن است منقضی شده باشد یا سرور دانلود مستقیم را بسته باشد".to_string();
+    }
+    if r.contains("404") {
+        return "فایل روی سرور پیدا نشد (404) — لینک اشتباه است یا فایل حذف شده".to_string();
+    }
+    if r.contains("410") {
+        return "فایل از روی سرور حذف شده است (410)".to_string();
+    }
+    if r.contains("416") {
+        return "سرور ادامه‌ی دانلود را قبول نکرد (416) — دانلود را از اول شروع کنید".to_string();
+    }
+    if r.contains("401") {
+        return "سرور ورود می‌خواهد (401) — این لینک نیاز به حساب کاربری دارد".to_string();
+    }
+    if r.contains("429") {
+        return "سرور به‌خاطر درخواست زیاد موقتاً رد کرد (429) — کمی بعد دوباره تلاش کنید".to_string();
+    }
+    if r.contains("500") || r.contains("502") || r.contains("503") || r.contains("504") {
+        return "سرور موقتاً مشکل دارد (5xx) — کمی بعد دوباره تلاش کنید".to_string();
+    }
+    if r.contains("disk write failed") || r.contains("No space") || r.contains("no space") {
+        return "نوشتن روی دیسک ناموفق بود — فضای خالی و دسترسی پوشه را بررسی کنید".to_string();
+    }
+    if r.contains("differs from the copy") {
+        return "فایل دانلودشده با نسخه‌ی قبلی همین لینک فرق دارد — سرور فایل را عوض کرده است".to_string();
+    }
+    if r.contains("stalled") || r.contains("did not answer") {
+        return "اتصال گیر کرد و پاسخی نیامد — دوباره تلاش کنید".to_string();
+    }
+    if r.contains("timed out") || r.contains("timeout") {
+        return "اتصال طول کشید و قطع شد — شبکه را بررسی و دوباره تلاش کنید".to_string();
+    }
+    if r.contains("request failed")
+        || r.contains("connect")
+        || r.contains("dns")
+        || r.contains("DNS")
+    {
+        return "اتصال به سرور برقرار نشد — شبکه یا پروکسی را بررسی کنید".to_string();
+    }
+    if r.contains("closing the connection early") {
+        return "سرور اتصال را زود قطع می‌کند — دوباره تلاش کنید".to_string();
+    }
+    "دانلود ناموفق بود — جزئیات فنی در صفحه‌ی جزئیات هست".to_string()
+}
+
 pub fn categorize_file(path: &Path) -> PathBuf {
     if let (Some(cat), Some(parent), Some(fname)) =
         (category_for(path), path.parent(), path.file_name())
@@ -282,6 +403,13 @@ pub fn categorize_file(path: &Path) -> PathBuf {
         if std::fs::create_dir_all(&target_dir).is_ok() {
             let target = target_dir.join(fname);
             if std::fs::rename(path, &target).is_ok() {
+                return target;
+            }
+            // Cross-volume fallback (#19, v2.3): rename cannot move
+            // across filesystems, so copy + delete instead of
+            // silently leaving the file uncategorized.
+            if std::fs::copy(path, &target).is_ok() {
+                let _ = std::fs::remove_file(path);
                 return target;
             }
         }
@@ -311,6 +439,9 @@ struct SavedTask {
     entry: Option<String>,
     note: Option<String>,
     error: Option<String>,
+    /// Raw error string behind the friendly `error` (#20).
+    #[serde(default)]
+    error_raw: Option<String>,
 }
 
 impl Manager {
@@ -329,6 +460,8 @@ impl Manager {
             seed_after: Arc::new(AtomicBool::new(false)),
             auto_resume: Arc::new(AtomicBool::new(true)),
             auto_revive: Arc::new(AtomicBool::new(false)),
+            max_active: Arc::new(AtomicUsize::new(DEFAULT_MAX_ACTIVE)),
+            active_runs: Arc::new(AtomicUsize::new(0)),
             persist_path: Mutex::new(None),
         })
     }
@@ -376,6 +509,9 @@ impl Manager {
                         Status::Paused => "paused",
                         Status::Error => "error",
                         Status::Running => "running",
+                        // Persisted as "queued"; restore treats it
+                        // like "running" (re-queues through the gate).
+                        Status::Queued => "queued",
                     };
                     SavedTask {
                         id: t.id,
@@ -398,6 +534,7 @@ impl Manager {
                         entry: t.entry.clone(),
                         note: st.note.lock().unwrap().clone(),
                         error: st.error.lock().unwrap().clone(),
+                        error_raw: st.error_raw.lock().unwrap().clone(),
                     }
                 })
                 .collect()
@@ -457,6 +594,7 @@ impl Manager {
                 "error" => {
                     *st.status.lock().unwrap() = Status::Error;
                     *st.error.lock().unwrap() = s.error.clone();
+                    *st.error_raw.lock().unwrap() = s.error_raw.clone();
                 }
                 "paused" => {
                     task.pause.store(true, Ordering::Relaxed);
@@ -466,12 +604,24 @@ impl Manager {
                         let file = task
                             .dir
                             .join(crate::engine::filename_from_url(&task.url));
-                        if let Some((total, got, segs)) =
-                            crate::engine::sidecar_progress(&file)
-                        {
+                        let found = crate::engine::sidecar_progress(&file)
+                            .map(|(t, g, sg)| (file.clone(), t, g, sg))
+                            // #10 wart: the original file may carry a
+                            // Content-Disposition name the URL cannot
+                            // reproduce — find its sidecar by URL.
+                            .or_else(|| {
+                                crate::engine::sidecar_progress_for_url(
+                                    &task.dir,
+                                    &task.url,
+                                )
+                            });
+                        if let Some((file, total, got, segs)) = found {
                             st.total.store(total, Ordering::Relaxed);
                             st.downloaded.store(got, Ordering::Relaxed);
                             *st.segments.lock().unwrap() = segs;
+                            if st.path.lock().unwrap().is_none() {
+                                *st.path.lock().unwrap() = Some(file);
+                            }
                         }
                     }
                 }
@@ -609,8 +759,11 @@ impl Manager {
                 });
             }
         }
-        if *task.state.status.lock().unwrap() == Status::Running {
-            *task.state.status.lock().unwrap() = Status::Paused;
+        {
+            let mut st = task.state.status.lock().unwrap();
+            if *st == Status::Running || *st == Status::Queued {
+                *st = Status::Paused;
+            }
         }
         self.save_now();
     }
@@ -658,9 +811,87 @@ impl Manager {
         self.save_now();
     }
 
-    fn run(self: &Arc<Self>, task: Arc<Task>) {
+    /// Try to take a concurrency slot (item 5). On success returns
+    /// whether the grant was COUNTED in `active_runs` (false when
+    /// the cap is 0 = unlimited); the token must be handed back to
+    /// [`Manager::release_slot`] when the run ends.
+    fn try_acquire_slot(&self) -> Option<bool> {
+        let max = self.max_active.load(Ordering::Relaxed);
+        if max == 0 {
+            return Some(false);
+        }
+        loop {
+            let cur = self.active_runs.load(Ordering::Relaxed);
+            if cur >= max {
+                return None;
+            }
+            if self
+                .active_runs
+                .compare_exchange(cur, cur + 1, Ordering::SeqCst, Ordering::SeqCst)
+                .is_ok()
+            {
+                return Some(true);
+            }
+        }
+    }
+
+    fn release_slot(&self, counted: bool) {
+        if counted {
+            self.active_runs.fetch_sub(1, Ordering::Relaxed);
+        }
+    }
+
+    /// Update the concurrency cap (wired from Settings) and start
+    /// any queued tasks the new cap admits.
+    pub fn set_max_active(self: &Arc<Self>, n: usize) {
+        self.max_active.store(n, Ordering::Relaxed);
+        self.pump_queue();
+    }
+
+    /// Start queued tasks (FIFO — the task list is insertion
+    /// ordered) while slots are free. Called whenever a run ends or
+    /// the cap changes.
+    fn pump_queue(self: &Arc<Self>) {
+        let queued: Vec<Arc<Task>> = {
+            let tasks = self.tasks.lock().unwrap();
+            tasks
+                .iter()
+                .filter(|t| {
+                    !t.removed.load(Ordering::Relaxed)
+                        && !t.pause.load(Ordering::Relaxed)
+                        && *t.state.status.lock().unwrap() == Status::Queued
+                })
+                .cloned()
+                .collect()
+        };
+        for t in queued {
+            if !self.run(t) {
+                break; // cap reached again
+            }
+        }
+    }
+
+    /// Start a task's run, subject to the concurrency cap (item 5).
+    /// Returns true when the run started (or was already running);
+    /// when no slot is free the task is parked as `Status::Queued`
+    /// and false is returned — it auto-starts via `pump_queue` when
+    /// a running task finishes.
+    fn run(self: &Arc<Self>, task: Arc<Task>) -> bool {
+        if task.running.load(Ordering::Relaxed) {
+            return true;
+        }
+        let counted = match self.try_acquire_slot() {
+            Some(c) => c,
+            None => {
+                *task.state.status.lock().unwrap() = Status::Queued;
+                self.save_now();
+                return false;
+            }
+        };
         if task.running.swap(true, Ordering::Relaxed) {
-            return;
+            // Lost a race with another starter; hand the slot back.
+            self.release_slot(counted);
+            return true;
         }
         let mgr = self.clone();
         self.rt.spawn(async move {
@@ -707,6 +938,26 @@ impl Manager {
                             if let Ok(size) = std::fs::metadata(&p2).map(|m| m.len()) {
                                 if let Ok(hash) = crate::dedupe::hash_file(&p2) {
                                     let mut idx = crate::dedupe::DedupeIndex::open_default();
+                                    // Integrity cross-check (#5, v2.3):
+                                    // this URL completed before with a
+                                    // DIFFERENT hash at the SAME size —
+                                    // the server changed the file (or a
+                                    // mirror/resume splice corrupted
+                                    // it). Flag the task instead of
+                                    // silently blessing the new bytes.
+                                    if let Some((prev_hash, prev_size)) =
+                                        idx.hash_for_url(&u2)
+                                    {
+                                        if prev_size == size && prev_hash != hash {
+                                            *st2.error_raw.lock().unwrap() = Some(format!(
+                                                "integrity: this URL previously produced sha256 {} but now produced {} at the same size",
+                                                prev_hash, hash
+                                            ));
+                                            *st2.error.lock().unwrap() =
+                                                Some(explain_error("differs from the copy"));
+                                            *st2.status.lock().unwrap() = Status::Error;
+                                        }
+                                    }
                                     if let crate::dedupe::Verdict::Duplicate {
                                         path: other, ..
                                     } = idx.check_hash(size, &hash)
@@ -734,7 +985,11 @@ impl Manager {
                     {
                         *st.status.lock().unwrap() = Status::Paused;
                     } else {
-                        *st.error.lock().unwrap() = Some(e);
+                        // #20: the task shows a short human-readable
+                        // explanation; the raw string stays available
+                        // in the detail view (error_raw).
+                        *st.error_raw.lock().unwrap() = Some(e.clone());
+                        *st.error.lock().unwrap() = Some(explain_error(&e));
                         *st.status.lock().unwrap() = Status::Error;
                         if task.kind == Kind::Http {
                             mgr.maybe_auto_revive(&task);
@@ -743,7 +998,12 @@ impl Manager {
                 }
             }
             mgr.save_now();
+            // Item 5: this run's slot is free again — hand it to
+            // the longest-waiting queued task.
+            mgr.release_slot(counted);
+            mgr.pump_queue();
         });
+        true
     }
 
     /// Auto-revive (wired setting): a failed HTTP download searches
@@ -868,50 +1128,30 @@ impl Manager {
     async fn run_video(self: &Arc<Self>, task: &Arc<Task>) -> Result<PathBuf, String> {
         let st = task.state.clone();
         let vp = Arc::new(VideoProgress::default());
-        let poll = {
-            let vp = vp.clone();
-            let st = st.clone();
-            tokio::spawn(async move {
-                loop {
-                    let total_b = *vp.total_bytes.lock().unwrap();
-                    let note = vp.note.lock().unwrap().clone();
-                    if !note.is_empty() {
-                        *st.note.lock().unwrap() = Some(note);
-                    }
-                    if total_b > 0 {
-                        st.total.store(total_b, Ordering::Relaxed);
-                        st.downloaded
-                            .store(*vp.downloaded_bytes.lock().unwrap(), Ordering::Relaxed);
-                    } else {
-                        st.total.store(100, Ordering::Relaxed);
-                        st.downloaded
-                            .store(*vp.pct.lock().unwrap() as u64, Ordering::Relaxed);
-                    }
-                    *st.speed_bps.lock().unwrap() = *vp.speed_bps.lock().unwrap();
-                    if let Some(t) = {
-                        let t = vp.title.lock().unwrap();
-                        if t.is_empty() {
-                            None
-                        } else {
-                            Some(t.clone())
-                        }
-                    } {
-                        *st.name.lock().unwrap() = t;
-                    }
-                    if *vp.finished.lock().unwrap() {
-                        break;
-                    }
-                    tokio::time::sleep(std::time::Duration::from_millis(250)).await;
-                }
-            })
-        };
+        // #3 (v2.3): publish the live yt-dlp progress on the task —
+        // snapshots copy from it synchronously in `Task::sync_live`,
+        // exactly like the HTTP leg. The detached poll task that
+        // used to bridge these numbers is gone.
+        *task.live_video.lock().unwrap() = Some(vp.clone());
         let mut opts = self.video_opts.lock().unwrap().clone();
         if !task.quality.is_empty() {
             opts.format = task.quality.clone();
         }
-        let r = crate::ytdlp::download(&task.url, &task.dir, &opts, task.pause.clone(), vp.clone())
-            .await;
-        let _ = poll.await;
+        // Item 7 (v2.2): yt-dlp follows the same proxy as the HTTP
+        // engine — resolved exactly the way the engine resolves it —
+        // instead of silently bypassing the in-app proxy.
+        let r = crate::ytdlp::download(
+            &task.url,
+            &task.dir,
+            &opts,
+            task.pause.clone(),
+            vp.clone(),
+            self.engine.resolved_proxy_url(),
+        )
+        .await;
+        // Final sync, then drop the live handle (as run_http does).
+        task.sync_live();
+        *task.live_video.lock().unwrap() = None;
         match r {
             Ok(p) => {
                 let sz = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
