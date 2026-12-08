@@ -31,13 +31,23 @@ pub struct TorrentProgress {
 #[derive(Clone, Copy)]
 pub struct TorrentOpts {
     pub upload_bps: u64,
+    /// Download cap in bytes/sec (0 = unlimited). v2.4.3: this field
+    /// did not exist and the session was always built with
+    /// `download_bps: None`, so the Settings speed cap silently
+    /// never applied to torrents.
+    pub download_bps: u64,
     pub port: u16,
     pub dht: bool,
 }
 
 impl Default for TorrentOpts {
     fn default() -> Self {
-        Self { upload_bps: 0, port: 6881, dht: true }
+        Self {
+            upload_bps: 0,
+            download_bps: 0,
+            port: 6881,
+            dht: true,
+        }
     }
 }
 
@@ -56,24 +66,62 @@ impl TorrentJob {
         dir: &Path,
         opts: TorrentOpts,
         progress: Arc<TorrentProgress>,
+        client: reqwest::Client,
     ) -> Result<Self> {
         std::fs::create_dir_all(dir)?;
         let mut sopts = SessionOptions::default();
         sopts.disable_dht = !opts.dht;
+        // Fastresume (v2.4.3): librqbit keeps resume data next to
+        // the output so a restarted session re-checks pieces fast
+        // instead of re-hashing/re-downloading from zero.
+        sopts.fastresume = true;
         if opts.port > 0 {
             let end = opts.port.saturating_add(10).max(opts.port.saturating_add(1));
             sopts.listen_port_range = Some(opts.port..end);
         }
-        if opts.upload_bps > 0 {
-            if let Some(nz) = NonZeroU32::new(opts.upload_bps.min(u32::MAX as u64) as u32) {
-                sopts.ratelimits = LimitsConfig { upload_bps: Some(nz), download_bps: None };
+        // Rate limits (v2.4.3): apply BOTH caps — the download cap
+        // used to be hard-wired to None here.
+        let nz = |v: u64| -> Option<NonZeroU32> {
+            if v > 0 {
+                NonZeroU32::new(v.min(u32::MAX as u64) as u32)
+            } else {
+                None
             }
+        };
+        if opts.upload_bps > 0 || opts.download_bps > 0 {
+            sopts.ratelimits = LimitsConfig {
+                upload_bps: nz(opts.upload_bps),
+                download_bps: nz(opts.download_bps),
+            };
         }
         let session = Session::new_with_opts(dir.to_path_buf(), sopts)
             .await
             .map_err(|e| anyhow!("torrent session failed: {}", e))?;
-        let add = if src.trim_start().to_ascii_lowercase().starts_with("magnet:") {
+        let lower = src.trim_start().to_ascii_lowercase();
+        let add = if lower.starts_with("magnet:") {
             AddTorrent::from_url(src)
+        } else if lower.starts_with("http://") || lower.starts_with("https://") {
+            // v2.4.3 (critical audit #6): an http(s) .torrent URL was
+            // sent to fs::read and always failed. Fetch the .torrent
+            // bytes through the engine's (proxy-aware) client.
+            let resp = tokio::time::timeout(
+                std::time::Duration::from_secs(30),
+                client.get(src).send(),
+            )
+            .await
+            .map_err(|_| anyhow!("timed out fetching .torrent file"))?
+            .map_err(|e| anyhow!("fetching .torrent file failed: {}", e))?;
+            if !resp.status().is_success() {
+                return Err(anyhow!(
+                    "fetching .torrent file returned {}",
+                    resp.status()
+                ));
+            }
+            let bytes = resp
+                .bytes()
+                .await
+                .map_err(|e| anyhow!("reading .torrent file failed: {}", e))?;
+            AddTorrent::from_bytes(bytes.to_vec())
         } else {
             AddTorrent::from_bytes(std::fs::read(src)?)
         };
@@ -212,7 +260,17 @@ pub async fn download(
     pause: Arc<AtomicBool>,
     progress: Arc<TorrentProgress>,
 ) -> Result<PathBuf> {
-    let job = TorrentJob::start(magnet_or_file, dir, TorrentOpts::default(), progress).await?;
+    let client = crate::engine::Engine::new()
+        .map(|e| e.client())
+        .unwrap_or_else(|_| reqwest::Client::new());
+    let job = TorrentJob::start(
+        magnet_or_file,
+        dir,
+        TorrentOpts::default(),
+        progress,
+        client,
+    )
+    .await?;
     loop {
         if pause.load(Ordering::Relaxed) {
             job.pause().await;

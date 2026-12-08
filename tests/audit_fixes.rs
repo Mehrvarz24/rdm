@@ -1,11 +1,12 @@
 //! Regression tests for the 2026-12-07 external audit fix round
 //! (v2.4.2):
-//! - a single-stream (no-ranges) download whose body ends EARLY with
-//!   a clean EOF must NOT be reported as Done: the server declares
-//!   the full size on the probe, then delivers a properly terminated
-//!   chunked body with only half the bytes. Before the fix, the
-//!   engine hit EOF, deleted its resume sidecar and blessed the
-//!   truncated file as complete.
+//! - a single-stream (no-ranges) download whose body ends EARLY
+//!   must NOT be reported as Done: the server declares the full
+//!   size, then delivers only half the bytes (the probe response
+//!   drops mid-body; retries get a properly terminated chunked body
+//!   with half the bytes). Before the fix, the engine hit EOF,
+//!   deleted its resume sidecar and blessed the truncated file as
+//!   complete.
 //!
 //! Harness: one Python HTTPServer (same pattern as
 //! tests/range_resume.rs).
@@ -30,16 +31,23 @@ class H(http.server.BaseHTTPRequestHandler):
     def do_GET(self):
         rng = self.headers.get('Range')
         if rng == 'bytes=0-0':
-            # Probe: declare the full size, offer no ranges.
+            # Probe: declare the full size, offer no ranges — then
+            # deliver only HALF the declared body and drop the
+            # connection. Since v2.4.3 the engine consumes the
+            # probe's 200 response as the download body (no second
+            # GET), so the truncation must happen HERE to exercise
+            # the early-EOF guard; retries then hit the chunked
+            # branch below, which truncates the same way.
             self.send_response(200)
             self.send_header('Content-Length', str(SIZE))
             self.send_header('Content-Type', 'application/octet-stream')
             self.end_headers()
             try:
-                self.wfile.write(data)
+                self.wfile.write(data[:SIZE // 2])
                 self.wfile.flush()
             except Exception:
                 pass
+            self.close_connection = True
             return
         # Download (fresh GET or a resume attempt we answer with a
         # fresh 200): a chunked body that terminates CLEANLY after

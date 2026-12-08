@@ -254,6 +254,10 @@ impl Settings {
         {
             let mut to = manager.torrent_opts.lock().unwrap();
             to.upload_bps = self.torrent_upload_kbps.saturating_mul(1000);
+            // v2.4.3: the global download speed cap now reaches
+            // torrents too (it used to stop at the HTTP engine
+            // because TorrentOpts had no download field at all).
+            to.download_bps = self.speed_limit_kbps.saturating_mul(1000);
             to.port = self.torrent_port;
             to.dht = self.torrent_dht;
         }

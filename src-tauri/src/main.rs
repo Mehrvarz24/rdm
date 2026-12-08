@@ -140,6 +140,10 @@ struct AddOpts {
     quality: Option<String>,
     mirrors: Vec<String>,
     dir: Option<String>,
+    /// Per-task Cookie header (v2.4.3, old audit #11).
+    cookie: Option<String>,
+    /// Per-task Referer header (v2.4.3, old audit #11).
+    referer: Option<String>,
 }
 
 /// Add a download. Classification matches the CLI: magnet/.torrent ->
@@ -160,9 +164,15 @@ fn add_task(state: tauri::State<AppState>, url: String, opts: Option<AddOpts>) -
         )
     };
     let kind = classify(&url);
-    let task = state
-        .manager
-        .add_with_mirrors(&url, kind, dir, &quality, opts.mirrors);
+    let task = state.manager.add_with_options(
+        &url,
+        kind,
+        dir,
+        &quality,
+        opts.mirrors,
+        opts.cookie,
+        opts.referer,
+    );
     snapshot(&task)
 }
 
@@ -329,8 +339,12 @@ async fn revive(
         .collect())
 }
 
-/// Start downloading the original URL again, using a revival
-/// candidate as an extra mirror/source.
+/// Start downloading from a revival candidate. v2.4.3 (critical
+/// audit #3): the candidate is the PRIMARY URL — the old code passed
+/// the DEAD url as primary and the live candidate as a "mirror",
+/// so the engine probed the dead origin first, named the file from
+/// it, owned the resume state by it, and discarded the candidate
+/// whenever the dead origin's probe failed outright.
 #[tauri::command]
 fn start_revived(
     state: tauri::State<AppState>,
@@ -341,10 +355,10 @@ fn start_revived(
         let s = state.settings.lock().unwrap();
         (s.download_dir_path(), s.quality.clone())
     };
-    let task =
-        state
-            .manager
-            .add_with_mirrors(&url, Kind::Http, dir, &quality, vec![candidate]);
+    let task = state
+        .manager
+        .add_with_mirrors(&candidate, Kind::Http, dir, &quality, vec![]);
+    *task.state.note.lock().unwrap() = Some(format!("revived copy of {}", url));
     snapshot(&task)
 }
 
@@ -397,6 +411,36 @@ async fn pick_folder() -> Option<String> {
 fn clipboard_text() -> Result<String, String> {
     let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
     cb.get_text().map_err(|e| e.to_string())
+}
+
+/// Copy text to the clipboard natively (v2.4.3): the frontend used
+/// `navigator.clipboard`, which the Tauri webview denies without a
+/// permission grant in some configurations, so "copy link" could
+/// silently do nothing.
+#[tauri::command]
+fn copy_text(text: String) -> Result<(), String> {
+    let mut cb = arboard::Clipboard::new().map_err(|e| e.to_string())?;
+    cb.set_text(text).map_err(|e| e.to_string())
+}
+
+/// Export the settings JSON through a native save dialog (v2.4.3):
+/// the frontend used to trigger a Blob download, which lands in the
+/// webview's download machinery (or nowhere) instead of asking the
+/// user where the file should go. Returns false on cancel.
+#[tauri::command]
+async fn export_settings(json: String) -> Result<bool, String> {
+    let picked = rfd::AsyncFileDialog::new()
+        .set_file_name("rdm-settings.json")
+        .add_filter("JSON", &["json"])
+        .save_file()
+        .await;
+    match picked {
+        Some(handle) => {
+            std::fs::write(handle.path(), json).map_err(|e| e.to_string())?;
+            Ok(true)
+        }
+        None => Ok(false),
+    }
 }
 
 /// SHA-256 of a local file (detail-page verify button): lets the user
@@ -541,8 +585,36 @@ fn main() {
         settings_path,
     };
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
+        // v2.4.3: single instance — a second launch focuses the
+        // running window instead of starting a rival process whose
+        // Manager would fight over tasks.json, sidecars and ports.
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            use tauri::Manager as _;
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .manage(state)
+        .on_window_event(|window, event| {
+            // Graceful shutdown (v2.4.3): when the window closes,
+            // pause live work and flush the task list first, so the
+            // next launch restores an honest state instead of
+            // whatever the periodic saver last happened to write.
+            if let tauri::WindowEvent::CloseRequested { .. } = event {
+                use tauri::Manager as _;
+                let state = window.state::<AppState>();
+                let tasks: Vec<Arc<Task>> =
+                    state.manager.tasks.lock().unwrap().clone();
+                for t in &tasks {
+                    if *t.state.status.lock().unwrap() == Status::Running {
+                        state.manager.pause(t);
+                    }
+                }
+                state.manager.save_now();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             add_task,
             pause_task,
@@ -560,8 +632,16 @@ fn main() {
             app_stats,
             pick_folder,
             clipboard_text,
+            copy_text,
+            export_settings,
             hash_file,
-        ])
-        .run(tauri::generate_context!())
-        .expect("error while running RDM");
+        ]);
+    if let Err(e) = builder.run(tauri::generate_context!()) {
+        // v2.4.3: a bare expect() panic gave the user a silent death
+        // (release builds have no console); show the error properly.
+        rdm::diag::show_error_box(
+            "RDM failed to start",
+            &format!("RDM could not start:\n\n{}", e),
+        );
+    }
 }

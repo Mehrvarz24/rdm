@@ -262,9 +262,10 @@ async fn resume_discards_sidecar_when_etag_changes() {
     let pause2 = pause.clone();
     let progress2 = progress.clone();
     let engine2 = Engine::new().expect("engine");
+    let cfg2 = cfg.clone();
     let run = tokio::spawn(async move {
         engine2
-            .download_mirrors(&[url2], &dl2, pause2, progress2, cfg)
+            .download_mirrors(&[url2], &dl2, pause2, progress2, cfg2)
             .await
     });
     let deadline = Instant::now() + Duration::from_secs(30);

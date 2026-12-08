@@ -98,9 +98,17 @@ async fn cli_download(
             let printer = tokio::spawn(async move {
                 loop {
                     let s = *p2.status.lock().unwrap();
+                    // -1 = indeterminate (server never told us the
+                    // size); print "?" instead of a fake percentage.
+                    let pct = p2.pct();
+                    let pct_s = if pct < 0.0 {
+                        "?".to_string()
+                    } else {
+                        format!("{:.1}%", pct)
+                    };
                     eprint!(
-                        "\r{:.1}%  {} / {}  {}  ({} conn)   ",
-                        p2.pct(),
+                        "\r{}  {} / {}  {}  ({} conn)   ",
+                        pct_s,
                         human_bytes(p2.downloaded.load(Ordering::Relaxed)),
                         human_bytes(p2.total()),
                         human_speed(p2.speed_bps()),
@@ -195,6 +203,9 @@ async fn cli_download(
                 Engine::new()
                     .ok()
                     .and_then(|e| e.resolved_proxy_url()),
+                Engine::new()
+                    .map(|e| e.client())
+                    .unwrap_or_else(|_| reqwest::Client::new()),
             )
             .await
             {
@@ -368,8 +379,9 @@ fn main() {
             let mut i = 4;
             while i < args.len() {
                 if args[i] == "-d" || args[i] == "--dir" {
-                    i += 1;
-                    dir = PathBuf::from(&args[i]);
+                    // v2.4.3: take_value exits cleanly on a trailing
+                    // flag — indexing args[i+1] directly panicked.
+                    dir = PathBuf::from(take_value(&args, &mut i, "--dir"));
                 }
                 i += 1;
             }
@@ -394,13 +406,14 @@ fn main() {
             let mut i = 3;
             while i < args.len() {
                 match args[i].as_str() {
+                    // v2.4.3: take_value exits cleanly when the value
+                    // is missing — indexing args[i+1] directly here
+                    // panicked on a trailing --name/--size.
                     "--name" => {
-                        i += 1;
-                        name = Some(args[i].clone());
+                        name = Some(take_value(&args, &mut i, "--name"));
                     }
                     "--size" => {
-                        i += 1;
-                        size = args[i].parse().ok();
+                        size = take_value(&args, &mut i, "--size").parse().ok();
                     }
                     _ => {}
                 }

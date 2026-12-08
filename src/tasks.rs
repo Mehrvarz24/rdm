@@ -61,6 +61,28 @@ impl Kind {
     }
 }
 
+/// The host part of a URL, lowercased, without userinfo or port.
+fn host_of(url: &str) -> Option<String> {
+    let after = url.split("://").nth(1)?;
+    let authority = after.split(['/', '?', '#']).next()?;
+    let host = authority.rsplit('@').next()?;
+    let host = host.split(':').next()?;
+    if host.is_empty() {
+        None
+    } else {
+        Some(host.to_ascii_lowercase())
+    }
+}
+
+/// True when `host` IS `suffix` or a subdomain of it.
+fn host_matches(host: &str, suffix: &str) -> bool {
+    host == suffix
+        || host
+            .strip_suffix(suffix)
+            .map(|rest| rest.ends_with('.'))
+            .unwrap_or(false)
+}
+
 pub fn classify(url: &str) -> Kind {
     let u = url.to_lowercase();
     if u.starts_with("magnet:") || u.ends_with(".torrent") {
@@ -81,8 +103,14 @@ pub fn classify(url: &str) -> Kind {
         "soundcloud.com",
         "reddit.com",
     ];
-    if VIDEO_HOSTS.iter().any(|h| u.contains(h)) {
-        return Kind::Video;
+    // v2.4.3: match on the HOST, not on a substring of the whole
+    // URL. The old `u.contains(h)` test classified dropbox.com,
+    // box.com and firefox.com as "x.com" video links (and any URL
+    // with a video host's name in its path/query as a video).
+    if let Some(host) = host_of(url) {
+        if VIDEO_HOSTS.iter().any(|h| host_matches(&host, h)) {
+            return Kind::Video;
+        }
     }
     Kind::Http
 }
@@ -134,7 +162,12 @@ impl TaskState {
     pub fn pct(&self) -> f64 {
         let t = self.total.load(Ordering::Relaxed);
         if t == 0 {
-            0.0
+            // Unknown size: -1 = indeterminate (see Progress::pct).
+            if self.downloaded.load(Ordering::Relaxed) > 0 {
+                -1.0
+            } else {
+                0.0
+            }
         } else {
             self.downloaded.load(Ordering::Relaxed) as f64 * 100.0 / t as f64
         }
@@ -155,6 +188,11 @@ pub struct Task {
     pub parent: Option<u64>,
     /// Archive entry name (selective-ZIP children only).
     pub entry: Option<String>,
+    /// Per-task Cookie header (v2.4.3, old audit #11), sent with
+    /// every request of this task's HTTP download.
+    pub cookie: Option<String>,
+    /// Per-task Referer header (v2.4.3, old audit #11).
+    pub referer: Option<String>,
     /// Live torrent job owned by the Manager (torrent tasks only).
     pub torrent_job: Mutex<Option<Arc<TorrentJob>>>,
     /// Live engine progress of the running HTTP download (HTTP tasks
@@ -197,6 +235,8 @@ impl Task {
             pause: Arc::new(AtomicBool::new(false)),
             parent: None,
             entry: None,
+            cookie: None,
+            referer: None,
             torrent_job: Mutex::new(None),
             live: Mutex::new(None),
             live_video: Mutex::new(None),
@@ -442,6 +482,12 @@ struct SavedTask {
     /// Raw error string behind the friendly `error` (#20).
     #[serde(default)]
     error_raw: Option<String>,
+    /// Per-task Cookie header (v2.4.3, old audit #11).
+    #[serde(default)]
+    cookie: Option<String>,
+    /// Per-task Referer header (v2.4.3, old audit #11).
+    #[serde(default)]
+    referer: Option<String>,
 }
 
 impl Manager {
@@ -535,18 +581,20 @@ impl Manager {
                         note: st.note.lock().unwrap().clone(),
                         error: st.error.lock().unwrap().clone(),
                         error_raw: st.error_raw.lock().unwrap().clone(),
+                        cookie: t.cookie.clone(),
+                        referer: t.referer.clone(),
                     }
                 })
                 .collect()
         };
         if let Ok(text) = serde_json::to_string_pretty(&saved) {
-            if let Some(parent) = path.parent() {
-                let _ = std::fs::create_dir_all(parent);
-            }
-            let tmp = path.with_extension("json.tmp");
-            if std::fs::write(&tmp, text).is_ok() {
-                let _ = std::fs::rename(&tmp, &path);
-            }
+            // v2.4.3: through fsutil::atomic_write like every other
+            // state file (unique temp name + fsync + rename) — the
+            // hand-rolled tmp+rename here shared one fixed temp name
+            // between the periodic saver and event-driven saves, so
+            // two overlapping saves could interleave into a torn
+            // tasks.json (the exact bug fsutil was built to kill).
+            let _ = crate::fsutil::atomic_write(&path, text.as_bytes());
         }
     }
 
@@ -576,6 +624,8 @@ impl Manager {
             );
             Arc::get_mut(&mut task).unwrap().parent = s.parent;
             Arc::get_mut(&mut task).unwrap().entry = s.entry;
+            Arc::get_mut(&mut task).unwrap().cookie = s.cookie;
+            Arc::get_mut(&mut task).unwrap().referer = s.referer;
             let st = &task.state;
             st.total.store(s.total, Ordering::Relaxed);
             st.downloaded.store(s.downloaded, Ordering::Relaxed);
@@ -655,12 +705,29 @@ impl Manager {
         quality: &str,
         mirrors: Vec<String>,
     ) -> Arc<Task> {
+        self.add_with_options(url, kind, dir, quality, mirrors, None, None)
+    }
+
+    /// `add_with_mirrors` plus the per-task Cookie/Referer headers
+    /// (v2.4.3). The headers are set BEFORE the run starts, so the
+    /// engine's first probe already carries them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_with_options(
+        self: &Arc<Self>,
+        url: &str,
+        kind: Kind,
+        dir: PathBuf,
+        quality: &str,
+        mirrors: Vec<String>,
+        cookie: Option<String>,
+        referer: Option<String>,
+    ) -> Arc<Task> {
         let name = match kind {
             Kind::Http => crate::engine::filename_from_url(url),
             Kind::Video => url.to_string(),
             Kind::Torrent => "torrent".to_string(),
         };
-        let task = Task::new(
+        let mut task = Task::new(
             self.next_id.fetch_add(1, Ordering::Relaxed),
             kind,
             url,
@@ -669,6 +736,10 @@ impl Manager {
             mirrors,
             name,
         );
+        if let Some(t) = Arc::get_mut(&mut task) {
+            t.cookie = cookie;
+            t.referer = referer;
+        }
         self.tasks.lock().unwrap().push(task.clone());
         self.run(task.clone());
         self.save_now();
@@ -769,6 +840,15 @@ impl Manager {
     }
 
     pub fn resume(self: &Arc<Self>, task: &Arc<Task>) {
+        // v2.4.3: never "resume" a finished task — it would restart
+        // the download from scratch and flip a Done row back to
+        // Running. (The wind-down race the old audit pointed at —
+        // resume arriving while a run is still stopping — is handled
+        // in run()'s completion path, which re-runs the task when
+        // the pause flag was cleared mid-wind-down.)
+        if *task.state.status.lock().unwrap() == Status::Done {
+            return;
+        }
         task.pause.store(false, Ordering::Relaxed);
         *task.state.status.lock().unwrap() = Status::Running;
         *task.state.error.lock().unwrap() = None;
@@ -928,13 +1008,23 @@ impl Manager {
                     if mgr.categorize.load(Ordering::Relaxed) && task.kind == Kind::Http {
                         path = categorize_file(&path);
                     }
+                    // v2.4.3: the dedupe hash + record is AWAITED
+                    // before the task is marked Done. It used to be a
+                    // detached spawn_blocking: quitting the app in
+                    // that window lost the record entirely, and its
+                    // integrity check raced the Done write below
+                    // (whichever store landed last won, so a flagged
+                    // file could still end up shown as Done).
+                    let mut integrity_failed = false;
                     if task.kind == Kind::Http && mgr.dedupe.load(Ordering::Relaxed) {
                         // Hash the finished file and record it in the
                         // dedupe index; flag an identical earlier copy.
                         let p2 = path.clone();
                         let u2 = task.url.clone();
                         let st2 = st.clone();
-                        tokio::task::spawn_blocking(move || {
+                        let flagged = Arc::new(AtomicBool::new(false));
+                        let flagged2 = flagged.clone();
+                        let _ = tokio::task::spawn_blocking(move || {
                             if let Ok(size) = std::fs::metadata(&p2).map(|m| m.len()) {
                                 if let Ok(hash) = crate::dedupe::hash_file(&p2) {
                                     let mut idx = crate::dedupe::DedupeIndex::open_default();
@@ -945,17 +1035,23 @@ impl Manager {
                                     // mirror/resume splice corrupted
                                     // it). Flag the task instead of
                                     // silently blessing the new bytes.
+                                    // The hash is NOT recorded in that
+                                    // case: recording it would bless
+                                    // the suspect bytes as the URL's
+                                    // known-good copy.
+                                    let mut mismatch = false;
                                     if let Some((prev_hash, prev_size)) =
                                         idx.hash_for_url(&u2)
                                     {
                                         if prev_size == size && prev_hash != hash {
+                                            mismatch = true;
                                             *st2.error_raw.lock().unwrap() = Some(format!(
                                                 "integrity: this URL previously produced sha256 {} but now produced {} at the same size",
                                                 prev_hash, hash
                                             ));
                                             *st2.error.lock().unwrap() =
                                                 Some(explain_error("differs from the copy"));
-                                            *st2.status.lock().unwrap() = Status::Error;
+                                            flagged2.store(true, Ordering::Relaxed);
                                         }
                                     }
                                     if let crate::dedupe::Verdict::Duplicate {
@@ -969,15 +1065,24 @@ impl Manager {
                                             ));
                                         }
                                     }
-                                    let _ = idx.record(&hash, &p2, size, Some(&u2));
+                                    if !mismatch {
+                                        let _ = idx.record(&hash, &p2, size, Some(&u2));
+                                    }
                                 }
                             }
-                        });
+                        })
+                        .await;
+                        integrity_failed = flagged.load(Ordering::Relaxed);
                     }
                     *st.path.lock().unwrap() = Some(path);
                     // completed == true: the file is whole, whatever
-                    // the pause flag did in the final instant.
-                    *st.status.lock().unwrap() = Status::Done;
+                    // the pause flag did in the final instant — unless
+                    // the integrity cross-check just flagged it.
+                    *st.status.lock().unwrap() = if integrity_failed {
+                        Status::Error
+                    } else {
+                        Status::Done
+                    };
                 }
                 Err(e) => {
                     if task.pause.load(Ordering::Relaxed)
@@ -1097,6 +1202,13 @@ impl Manager {
             }
         }
         let progress = Progress::new();
+        // v2.4.3: surface a proxy warning (PAC detected) on the task
+        // itself instead of leaving it only in the log file.
+        if st.note.lock().unwrap().is_none() {
+            if let Some(note) = self.engine.proxy_note() {
+                *st.note.lock().unwrap() = Some(note);
+            }
+        }
         // v2.1.2: publish the live engine progress on the task BEFORE
         // the download starts. Snapshots (`list_tasks`) and the
         // persistence saver now sync from this handle synchronously
@@ -1105,7 +1217,14 @@ impl Manager {
         // task state (when it died or stalled, the GUI froze on stale
         // numbers while bytes kept landing on disk).
         *task.live.lock().unwrap() = Some(progress.clone());
-        let cfg = *self.config.lock().unwrap();
+        let mut cfg = self.config.lock().unwrap().clone();
+        // Per-task Cookie/Referer (v2.4.3) override the global config.
+        if task.cookie.is_some() {
+            cfg.cookie = task.cookie.clone();
+        }
+        if task.referer.is_some() {
+            cfg.referer = task.referer.clone();
+        }
         let mut urls = vec![task.url.clone()];
         if self.multi_source.load(Ordering::Relaxed) {
             urls.extend(task.mirrors.iter().cloned());
@@ -1154,6 +1273,7 @@ impl Manager {
             task.pause.clone(),
             vp.clone(),
             self.engine.resolved_proxy_url(),
+            self.engine.client(),
         )
         .await;
         // Final sync, then drop the live handle (as run_http does).
@@ -1182,7 +1302,13 @@ impl Manager {
         let st = task.state.clone();
         let tp = Arc::new(TorrentProgress::default());
         let opts = *self.torrent_opts.lock().unwrap();
-        let job = TorrentJob::start(&task.url, &task.dir, opts, tp.clone())
+        let job = TorrentJob::start(
+            &task.url,
+            &task.dir,
+            opts,
+            tp.clone(),
+            self.engine.client(),
+        )
             .await
             .map_err(|e| e.to_string())?;
         let job = Arc::new(job);
@@ -1260,6 +1386,25 @@ pub fn human_speed(bps: f64) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn classify_matches_video_hosts_by_host_not_substring() {
+        // v2.4.3 regression: substring matching classified these as
+        // "x.com" video links.
+        assert_eq!(classify("https://dropbox.com/s/abc/file.zip"), Kind::Http);
+        assert_eq!(classify("https://www.box.com/shared/xyz"), Kind::Http);
+        assert_eq!(classify("https://firefox.com/download"), Kind::Http);
+        assert_eq!(
+            classify("https://example.com/?next=youtube.com/watch"),
+            Kind::Http
+        );
+        // Real video hosts, exact and as subdomains, still classify.
+        assert_eq!(classify("https://x.com/user/status/1"), Kind::Video);
+        assert_eq!(classify("https://www.youtube.com/watch?v=1"), Kind::Video);
+        assert_eq!(classify("https://m.tiktok.com/v/1"), Kind::Video);
+        assert_eq!(classify("magnet:?xt=urn:btih:abc"), Kind::Torrent);
+        assert_eq!(classify("https://example.com/f.torrent"), Kind::Torrent);
+    }
 
     #[tokio::test]
     async fn persistence_roundtrip_restores_done_and_paused() {

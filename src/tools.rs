@@ -49,11 +49,17 @@ fn find_tool(cmd: &str) -> Option<PathBuf> {
     find_in_path(cmd)
 }
 
-async fn download_file(url: &str, dest: &std::path::Path, note: &mut (dyn FnMut(&str) + Send)) -> Result<()> {
+async fn download_file(
+    url: &str,
+    dest: &std::path::Path,
+    note: &mut (dyn FnMut(&str) + Send),
+    client: &reqwest::Client,
+) -> Result<()> {
     use futures_util::StreamExt;
-    let client = reqwest::Client::builder()
-        .user_agent(crate::engine::BROWSER_UA)
-        .build()?;
+    // v2.4.3: the caller's engine client is used — these fetches used
+    // to build raw reqwest clients, silently bypassing the in-app
+    // proxy (and the rustls pin) on exactly the filtered networks
+    // where the proxy matters most.
     let resp = client.get(url).send().await?.error_for_status()?;
     let total = resp.content_length().unwrap_or(0);
     let tmp = dest.with_extension("part");
@@ -103,13 +109,10 @@ async fn verify_ytdlp_checksum(
     dest: &Path,
     asset: &str,
     note: &mut (dyn FnMut(&str) + Send),
+    client: &reqwest::Client,
 ) -> Result<()> {
     let sums_url = "https://github.com/yt-dlp/yt-dlp/releases/latest/download/SHA2-256SUMS";
     let text = async {
-        let client = reqwest::Client::builder()
-            .user_agent(crate::engine::BROWSER_UA)
-            .build()
-            .ok()?;
         client
             .get(sums_url)
             .send()
@@ -149,7 +152,10 @@ async fn verify_ytdlp_checksum(
 }
 
 /// Path to yt-dlp, downloading it once into the tools dir if missing.
-pub async fn ensure_ytdlp(note: &mut (dyn FnMut(&str) + Send)) -> Result<PathBuf> {
+pub async fn ensure_ytdlp(
+    note: &mut (dyn FnMut(&str) + Send),
+    client: &reqwest::Client,
+) -> Result<PathBuf> {
     let _guard = fetch_lock().lock().await;
     if let Some(p) = find_tool("yt-dlp") {
         return Ok(p);
@@ -169,17 +175,20 @@ pub async fn ensure_ytdlp(note: &mut (dyn FnMut(&str) + Send)) -> Result<PathBuf
     );
     let dest = dir.join(exe_name("yt-dlp"));
     note("در حال دریافت yt-dlp (فقط بار اول)…");
-    download_file(&url, &dest, note)
+    download_file(&url, &dest, note, client)
         .await
         .map_err(|e| anyhow!("yt-dlp download failed: {}", e))?;
-    verify_ytdlp_checksum(&dest, asset, note).await?;
+    verify_ytdlp_checksum(&dest, asset, note, client).await?;
     Ok(dest)
 }
 
 /// Path to ffmpeg if available; on Windows a light essentials build is
 /// fetched once. Returns None when unavailable (yt-dlp still works for
 /// single-file formats, just without merging).
-pub async fn ensure_ffmpeg(note: &mut (dyn FnMut(&str) + Send)) -> Option<PathBuf> {
+pub async fn ensure_ffmpeg(
+    note: &mut (dyn FnMut(&str) + Send),
+    client: &reqwest::Client,
+) -> Option<PathBuf> {
     let _guard = fetch_lock().lock().await;
     if let Some(p) = find_tool("ffmpeg") {
         return Some(p);
@@ -197,6 +206,7 @@ pub async fn ensure_ffmpeg(note: &mut (dyn FnMut(&str) + Send)) -> Option<PathBu
         "https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip",
         &zip_path,
         note,
+        client,
     )
     .await
     .is_err()
@@ -209,10 +219,6 @@ pub async fn ensure_ffmpeg(note: &mut (dyn FnMut(&str) + Send)) -> Option<PathBu
     // checksum → proceed, but say so.
     {
         let sidecar = async {
-            let client = reqwest::Client::builder()
-                .user_agent(crate::engine::BROWSER_UA)
-                .build()
-                .ok()?;
             client
                 .get("https://www.gyan.dev/ffmpeg/builds/ffmpeg-release-essentials.zip.sha256")
                 .send()

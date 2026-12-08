@@ -30,7 +30,7 @@ use anyhow::{anyhow, Context, Result};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::fs::File;
-use std::io::Write;
+use std::io::{Seek, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
@@ -68,8 +68,9 @@ pub enum Status {
     Queued,
 }
 
-/// Tunables for a download run.
-#[derive(Clone, Copy, Debug)]
+/// Tunables for a download run. (Clone, not Copy, since v2.4.3:
+/// the config carries the optional Cookie/Referer strings.)
+#[derive(Clone, Debug)]
 pub struct EngineConfig {
     /// SSD-protection: buffered >= 4 MiB sequential writes, bigger chunks,
     /// lazy-killer disabled (no re-claim churn).
@@ -115,6 +116,12 @@ pub struct EngineConfig {
     /// If the target file already exists (finished earlier, no resume
     /// sidecar), download to "name (1).ext" instead of overwriting.
     pub auto_rename: bool,
+    /// Cookie header sent with every request of this download
+    /// (v2.4.3 — the old audit's #11: cookie/Referer import was the
+    /// one v2.4.2 caveat left open; some hosts 403 without them).
+    pub cookie: Option<String>,
+    /// Referer header sent with every request of this download.
+    pub referer: Option<String>,
 }
 
 /// Browser-like User-Agent: many CDNs and file hosts answer 403 to
@@ -164,9 +171,143 @@ fn parse_proxy_server(server: &str) -> Option<String> {
         return with_scheme("http", &addr);
     }
     if let Some(addr) = find(&["socks", "socks5"]) {
-        return with_scheme("socks5", &addr);
+        // socks5h (v2.4.3): the H matters — plain `socks5://` makes
+        // reqwest resolve DNS LOCALLY, and on a filtered network the
+        // local resolver is exactly what is poisoned. `socks5h://`
+        // ships the hostname to the proxy and lets IT resolve.
+        return with_scheme("socks5h", &addr);
     }
     None
+}
+
+/// Translate a Windows `ProxyOverride` / `NO_PROXY` list into the
+/// comma-separated form reqwest's `NoProxy` matcher actually honours
+/// (v2.4.3). Windows patterns reqwest does NOT understand were
+/// previously passed through and silently never matched:
+/// - `<local>`            → `localhost`
+/// - `*.example.local`    → `.example.local` (suffix match)
+/// - `127.*` / `192.168.*`→ CIDR (`127.0.0.0/8`, `192.168.0.0/16`)
+/// Entries may be `;`- or `,`-separated; anything else passes through.
+fn translate_no_proxy_str(raw: &str) -> String {
+    let mut out: Vec<String> = Vec::new();
+    for part in raw.split([';', ',']) {
+        let p = part.trim();
+        if p.is_empty() {
+            continue;
+        }
+        if p == "<local>" {
+            out.push("localhost".to_string());
+            continue;
+        }
+        if let Some(domain) = p.strip_prefix("*.") {
+            out.push(format!(".{}", domain));
+            continue;
+        }
+        if let Some(prefix) = p.strip_suffix(".*") {
+            let octets: Vec<&str> = prefix.split('.').collect();
+            if !octets.is_empty()
+                && octets.len() < 4
+                && octets.iter().all(|o| o.parse::<u8>().is_ok())
+            {
+                let mut full: Vec<&str> = octets.clone();
+                while full.len() < 4 {
+                    full.push("0");
+                }
+                out.push(format!("{}/{}", full.join("."), octets.len() * 8));
+                continue;
+            }
+        }
+        out.push(p.to_string());
+    }
+    out.join(",")
+}
+
+fn translate_no_proxy(raw: &str) -> Option<reqwest::NoProxy> {
+    let s = translate_no_proxy_str(raw);
+    if s.is_empty() {
+        None
+    } else {
+        reqwest::NoProxy::from_string(&s)
+    }
+}
+
+/// True when Windows is configured with a PAC script
+/// (`AutoConfigURL`) but no static `ProxyServer` we can use
+/// (v2.4.3). RDM does not evaluate PAC scripts; the caller surfaces
+/// a clear warning instead of silently going direct (the old
+/// behaviour, which looked exactly like "the internet is broken").
+#[cfg(windows)]
+fn pac_detected() -> bool {
+    use winreg::enums::HKEY_CURRENT_USER;
+    use winreg::RegKey;
+    let hkcu = RegKey::predef(HKEY_CURRENT_USER);
+    let Ok(key) = hkcu.open_subkey(
+        r"Software\Microsoft\Windows\CurrentVersion\Internet Settings",
+    ) else {
+        return false;
+    };
+    let pac: String = key.get_value("AutoConfigURL").unwrap_or_default();
+    !pac.trim().is_empty()
+}
+
+#[cfg(not(windows))]
+fn pac_detected() -> bool {
+    false
+}
+
+/// Attach the per-download Cookie / Referer headers (v2.4.3, old
+/// audit #11) to a request when the download's config carries them.
+fn apply_cfg_headers(
+    mut req: reqwest::RequestBuilder,
+    cfg: &EngineConfig,
+) -> reqwest::RequestBuilder {
+    if let Some(c) = &cfg.cookie {
+        if !c.trim().is_empty() {
+            req = req.header(reqwest::header::COOKIE, c.as_str());
+        }
+    }
+    if let Some(r) = &cfg.referer {
+        if !r.trim().is_empty() {
+            req = req.header(reqwest::header::REFERER, r.as_str());
+        }
+    }
+    req
+}
+
+/// Send a probe request with the 30 s probe timeout, keeping the
+/// whole error source chain in the message: the bare "probe request
+/// failed" the GUI used to show hid WHY the request died (DNS?
+/// connect reset? proxy tunnel?), which made field failures
+/// undiagnosable from a screenshot.
+async fn send_probe(req: reqwest::RequestBuilder) -> Result<reqwest::Response> {
+    tokio::time::timeout(Duration::from_secs(30), req.send())
+        .await
+        .context("probe timed out")?
+        .map_err(|e| {
+            let mut msg = format!("probe request failed: {}", e);
+            let mut src = std::error::Error::source(&e);
+            while let Some(s) = src {
+                msg.push_str(&format!(": {}", s));
+                src = s.source();
+            }
+            anyhow!(msg)
+        })
+}
+
+/// The effective URL for a manual proxy setting (v2.4.3): a bare
+/// `host:port` gets the mode's scheme — `socks5h://` for SOCKS, so
+/// DNS is resolved by the proxy, not by the (possibly poisoned)
+/// local resolver — and an explicit `socks5://` address is upgraded
+/// to `socks5h://` for the same reason.
+fn manual_proxy_url(mode: &str, addr: &str) -> String {
+    if let Some(rest) = addr.strip_prefix("socks5://") {
+        return format!("socks5h://{}", rest);
+    }
+    if addr.contains("://") {
+        return addr.to_string();
+    }
+    let scheme = if mode == "socks5" { "socks5h" } else { "http" };
+    format!("{}://{}", scheme, addr)
 }
 
 /// The operating system's proxy as `(url, bypass)`, resolved the way a
@@ -219,10 +360,10 @@ fn windows_system_proxy() -> Option<(String, Option<String>)> {
     }
     let server: String = key.get_value("ProxyServer").ok()?;
     let url = parse_proxy_server(&server)?;
-    let bypass = key.get_value::<String, _>("ProxyOverride").ok().map(|s| {
-        s.replace(';', ",")
-            .replace("<local>", "localhost,127.0.0.1")
-    });
+    // Pass ProxyOverride through RAW: `translate_no_proxy` owns the
+    // Windows-pattern translation (`;` separators, `<local>`, `127.*`,
+    // `*.local`) in one place now (v2.4.3).
+    let bypass = key.get_value::<String, _>("ProxyOverride").ok();
     Some((url, bypass))
 }
 
@@ -244,6 +385,8 @@ impl Default for EngineConfig {
             tail_split: true,
             force_step_alloc: false,
             auto_rename: false,
+            cookie: None,
+            referer: None,
         }
     }
 }
@@ -462,7 +605,16 @@ impl Progress {
     pub fn pct(&self) -> f64 {
         let t = self.total();
         if t == 0 {
-            0.0
+            // Unknown total (chunked response, no Content-Length):
+            // a percentage cannot be computed. v2.4.3: report -1
+            // (indeterminate) once bytes are flowing instead of a
+            // fake 0% that looks exactly like a stalled download;
+            // consumers render it as "size unknown".
+            if self.downloaded.load(Ordering::Relaxed) > 0 {
+                -1.0
+            } else {
+                0.0
+            }
         } else {
             self.downloaded.load(Ordering::Relaxed) as f64 * 100.0 / t as f64
         }
@@ -507,6 +659,15 @@ pub struct Engine {
     /// restart). Read it through [`Engine::client`].
     client: std::sync::RwLock<reqwest::Client>,
     proxy: Mutex<(String, String, String)>,
+    /// User-visible proxy warning produced while building the current
+    /// client (v2.4.3: a detected-but-unsupported PAC setup). The
+    /// Manager mirrors it onto tasks so it is seen, not just logged.
+    proxy_note: Mutex<Option<String>>,
+    /// The system-proxy URL the current client was built with
+    /// ("system" mode only). `refresh_system_proxy` compares the
+    /// live registry value against this and rebuilds the client when
+    /// v2rayN/Clash toggled the proxy after RDM started (v2.4.3).
+    sys_url_cache: Mutex<Option<String>>,
 }
 
 /// Everything a probe learns about a URL (v2.2): size and range
@@ -620,8 +781,13 @@ fn percent_decode(s: &str) -> String {
 /// both are present. Returns the SANITIZED name, or None when the
 /// header carries no usable filename.
 fn filename_from_content_disposition(cd: &str) -> Option<String> {
+    // Parameter names are case-insensitive (v2.4.3): `FileName=` and
+    // `FILENAME*=` are legal and were missed by the case-sensitive
+    // search. Search an ASCII-lowercased copy (byte positions are
+    // preserved by ASCII lowercasing) and slice the original.
+    let lower = cd.to_ascii_lowercase();
     // RFC 5987: filename*=UTF-8''%e2%82%ac.txt
-    if let Some(pos) = cd.to_lowercase().find("filename*=") {
+    if let Some(pos) = lower.find("filename*=") {
         let rest = &cd[pos + 10..];
         let raw = rest.split(';').next().unwrap_or("").trim();
         let encoded = raw.rsplit('\'').next().unwrap_or(raw);
@@ -630,7 +796,7 @@ fn filename_from_content_disposition(cd: &str) -> Option<String> {
             return Some(sanitize_filename(&decoded));
         }
     }
-    if let Some(pos) = cd.find("filename=") {
+    if let Some(pos) = lower.find("filename=") {
         let rest = &cd[pos + 9..];
         let raw = rest.split(';').next().unwrap_or("").trim();
         if !raw.is_empty() {
@@ -663,6 +829,24 @@ fn state_path(file: &Path) -> PathBuf {
 /// The dedupe layer uses this to never call a partial file a duplicate.
 pub fn has_resume_sidecar(file: &Path) -> bool {
     state_path(file).exists()
+}
+
+/// The URL a file's resume sidecar (segmented or single-stream)
+/// belongs to, if one exists and parses (v2.4.3). Existence alone
+/// does not prove the sidecar describes THIS download — a same-named
+/// file from another URL can leave one behind.
+pub fn sidecar_url(file: &Path) -> Option<String> {
+    if let Ok(text) = std::fs::read_to_string(state_path(file)) {
+        if let Ok(st) = serde_json::from_str::<ResumeState>(&text) {
+            return Some(st.url);
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(single_state_path(file)) {
+        if let Ok(st) = serde_json::from_str::<SingleState>(&text) {
+            return Some(st.url);
+        }
+    }
+    None
 }
 
 /// Snapshot of an interrupted download from its sidecar:
@@ -810,11 +994,49 @@ pub fn fs_fills_gaps(dir: &Path) -> bool {
 impl Engine {
     pub fn new() -> Result<Self> {
         // Default proxy behaviour: "system" (environment variables).
-        let client = Self::build_client("system", "", "")?;
+        let (client, note) = Self::build_client("system", "", "")?;
         Ok(Self {
             client: std::sync::RwLock::new(client),
             proxy: Mutex::new(("system".to_string(), String::new(), String::new())),
+            proxy_note: Mutex::new(note),
+            sys_url_cache: Mutex::new(system_proxy().map(|(u, _)| u)),
         })
+    }
+
+    /// The current user-visible proxy warning, if any (PAC detected).
+    pub fn proxy_note(&self) -> Option<String> {
+        self.proxy_note.lock().unwrap().clone()
+    }
+
+    /// "system" mode only (v2.4.3): re-read the OS proxy and rebuild
+    /// the cached client when it changed since the client was built.
+    /// Toggling v2rayN after RDM started used to be invisible until
+    /// Settings were re-saved, because the registry was read once at
+    /// client-build time. Cheap by design: one registry/env read per
+    /// download or probe start, never per request.
+    pub fn refresh_system_proxy(&self) {
+        let (mode, _addr, bypass) = self.proxy.lock().unwrap().clone();
+        if mode != "system" {
+            return;
+        }
+        let now = system_proxy().map(|(u, _)| u);
+        {
+            let cache = self.sys_url_cache.lock().unwrap();
+            if *cache == now {
+                return;
+            }
+        }
+        match Self::build_client("system", "", &bypass) {
+            Ok((c, note)) => {
+                *self.client.write().unwrap() = c;
+                *self.proxy_note.lock().unwrap() = note;
+                *self.sys_url_cache.lock().unwrap() = now;
+                crate::diag::log("system proxy changed; HTTP client rebuilt");
+            }
+            Err(e) => {
+                crate::diag::log(&format!("system proxy refresh failed: {}", e));
+            }
+        }
     }
 
     /// Snapshot of the current HTTP client.
@@ -832,10 +1054,16 @@ impl Engine {
     /// downloads pick the new one up immediately.
     pub fn apply_proxy(&self, mode: &str, addr: &str, bypass: &str) {
         match Self::build_client(mode, addr, bypass) {
-            Ok(c) => {
+            Ok((c, note)) => {
                 *self.client.write().unwrap() = c;
                 *self.proxy.lock().unwrap() =
                     (mode.to_string(), addr.to_string(), bypass.to_string());
+                *self.proxy_note.lock().unwrap() = note;
+                *self.sys_url_cache.lock().unwrap() = if mode == "system" {
+                    system_proxy().map(|(u, _)| u)
+                } else {
+                    None
+                };
             }
             Err(e) => {
                 crate::diag::log(&format!("apply_proxy failed: {}", e));
@@ -843,9 +1071,34 @@ impl Engine {
         }
     }
 
-    fn build_client(mode: &str, addr: &str, bypass: &str) -> Result<reqwest::Client> {
+    /// Build a client for a proxy configuration. Returns the client
+    /// plus an optional user-visible warning (PAC detected).
+    ///
+    /// Deterministic by construction (v2.4.3): exactly ONE proxy
+    /// source wins — the one this function resolves. When it resolves
+    /// "no proxy" it calls `no_proxy()` explicitly, so reqwest's own
+    /// `system-proxy` feature (env vars only; it never reads the
+    /// Windows registry — the v2.4 failure) can never second-guess
+    /// the decision with a stray environment variable.
+    fn build_client(
+        mode: &str,
+        addr: &str,
+        bypass: &str,
+    ) -> Result<(reqwest::Client, Option<String>)> {
         let mut builder = reqwest::Client::builder()
             .user_agent(BROWSER_UA)
+            // TLS backend (v2.4.3): pin rustls EXPLICITLY. The crate
+            // is compiled with default-features = false + rustls-tls,
+            // but librqbit pulls reqwest with default features into
+            // the Tauri build, unifying native-tls into the binary —
+            // and with both backends compiled in, the builder silently
+            // defaults to native-tls/schannel on Windows, whose
+            // CRL/OCSP revocation checks die on filtered/proxied
+            // networks. That is a plausible root cause of "torrents
+            // fine, every HTTPS probe dead" on Windows while all
+            // Linux tests passed. rustls does not do OCSP/CRL
+            // revocation fetching, so this class of failure is gone.
+            .use_rustls_tls()
             .pool_max_idle_per_host(32)
             .connect_timeout(Duration::from_secs(15))
             // Backstop only: the engine's own slice-based stall watchdog
@@ -856,20 +1109,22 @@ impl Engine {
         let no_proxy = if bypass.trim().is_empty() {
             None
         } else {
-            reqwest::NoProxy::from_string(bypass)
+            translate_no_proxy(bypass)
         };
+        let mut note = None;
         match mode {
             "none" => {
                 builder = builder.no_proxy();
             }
             "http" | "socks5" => {
                 let addr = addr.trim();
-                if !addr.is_empty() {
-                    let url = if addr.contains("://") {
-                        addr.to_string()
-                    } else {
-                        format!("{}://{}", mode, addr)
-                    };
+                if addr.is_empty() {
+                    // Manual mode with no address = direct, and say so
+                    // deterministically instead of letting reqwest's
+                    // env detection pick a random proxy up.
+                    builder = builder.no_proxy();
+                } else {
+                    let url = manual_proxy_url(mode, addr);
                     let mut p = reqwest::Proxy::all(&url)
                         .with_context(|| format!("invalid proxy address: {}", addr))?;
                     if let Some(np) = no_proxy {
@@ -888,22 +1143,43 @@ impl Engine {
                 // still went direct on Windows and every probe died
                 // behind the filter. `system_proxy()` reads the
                 // registry on Windows and env vars elsewhere.
-                if let Some((url, os_bypass)) = system_proxy() {
-                    if let Ok(mut p) = reqwest::Proxy::all(&url) {
-                        let np = no_proxy.or_else(|| {
-                            os_bypass
-                                .as_deref()
-                                .and_then(reqwest::NoProxy::from_string)
-                        });
-                        if let Some(np) = np {
-                            p = p.no_proxy(Some(np));
+                match system_proxy() {
+                    Some((url, os_bypass)) => {
+                        if let Ok(mut p) = reqwest::Proxy::all(&url) {
+                            let np = no_proxy.or_else(|| {
+                                os_bypass
+                                    .as_deref()
+                                    .and_then(translate_no_proxy)
+                            });
+                            if let Some(np) = np {
+                                p = p.no_proxy(Some(np));
+                            }
+                            builder = builder.proxy(p);
                         }
-                        builder = builder.proxy(p);
+                    }
+                    None => {
+                        // Our resolution found nothing anywhere:
+                        // force a truly direct client.
+                        builder = builder.no_proxy();
+                        if pac_detected() {
+                            // PAC (v2.4.3): warn loudly instead of
+                            // silently going direct — a PAC setup
+                            // with no static ProxyServer is exactly
+                            // the case that used to look like a
+                            // dead connection with no explanation.
+                            note = Some(
+                                "پروکسی خودکار (PAC) شناسایی شد؛ RDM از اسکریپت PAC پشتیبانی نمی‌کند و مستقیم وصل می‌شود — اگر سایتی باز نشد، پروکسی را در تنظیمات دستی وارد کنید"
+                                    .to_string(),
+                            );
+                            crate::diag::log(
+                                "PAC AutoConfigURL detected; RDM cannot evaluate PAC scripts, connecting directly",
+                            );
+                        }
                     }
                 }
             }
         }
-        Ok(builder.build()?)
+        Ok((builder.build()?, note))
     }
 
     /// The proxy URL the HTTP engine effectively uses, resolved
@@ -922,10 +1198,8 @@ impl Engine {
                 let addr = addr.trim();
                 if addr.is_empty() {
                     None
-                } else if addr.contains("://") {
-                    Some(addr.to_string())
                 } else {
-                    Some(format!("{}://{}", mode, addr))
+                    Some(manual_proxy_url(&mode, addr))
                 }
             }
             _ => system_proxy().map(|(url, _)| url),
@@ -942,28 +1216,53 @@ impl Engine {
     /// filename, and the content validators (ETag / Last-Modified)
     /// the resume and mirror checks compare against (v2.2).
     pub async fn probe_full(&self, url: &str) -> Result<ProbeInfo> {
-        let resp = tokio::time::timeout(
-            Duration::from_secs(30),
-            self.client()
-                .get(url)
-                .header(reqwest::header::RANGE, "bytes=0-0")
-                .send(),
-        )
-        .await
-        .context("probe timed out")?
-        .map_err(|e| {
-            // Keep the whole source chain in the message: the bare
-            // "probe request failed" the GUI used to show hid WHY the
-            // request died (DNS? connect reset? proxy tunnel?), which
-            // made field failures undiagnosable from a screenshot.
-            let mut msg = format!("probe request failed: {}", e);
-            let mut src = std::error::Error::source(&e);
-            while let Some(s) = src {
-                msg.push_str(&format!(": {}", s));
-                src = s.source();
+        Ok(self.probe_full_inner(url, None).await?.0)
+    }
+
+    /// The probe, with the download's configured headers (cookie /
+    /// Referer) applied when `cfg` is given. Returns the info plus,
+    /// for a plain-200 answer, the still-open response so the
+    /// single-stream path can consume THAT body instead of issuing a
+    /// second GET for the same file (v2.4.3).
+    ///
+    /// Status discipline (v2.4.3): an HTTP error status is a probe
+    /// FAILURE, never a "file" whose size is the error page's length
+    /// (the old code returned exactly that, and range-rejecting
+    /// servers answering 416 to `bytes=0-0` blocked downloads whose
+    /// plain GET would have worked — the probe now retries once
+    /// without the Range header in that case).
+    async fn probe_full_inner(
+        &self,
+        url: &str,
+        cfg: Option<&EngineConfig>,
+    ) -> Result<(ProbeInfo, Option<reqwest::Response>)> {
+        // A download/probe start is the cheap moment to notice a
+        // toggled system proxy (v2.4.3).
+        self.refresh_system_proxy();
+        let mut req = self.client().get(url);
+        if let Some(c) = cfg {
+            req = apply_cfg_headers(req, c);
+        }
+        let mut resp = send_probe(req.header(reqwest::header::RANGE, "bytes=0-0")).await?;
+        if resp.status() == reqwest::StatusCode::RANGE_NOT_SATISFIABLE {
+            // 416 to a 1-byte range probe: some servers reject ANY
+            // range on files they would happily serve whole. Retry
+            // once as a plain GET before declaring failure.
+            drop(resp);
+            let mut req = self.client().get(url);
+            if let Some(c) = cfg {
+                req = apply_cfg_headers(req, c);
             }
-            anyhow!(msg)
-        })?;
+            resp = send_probe(req).await?;
+        }
+        let status = resp.status();
+        if status == reqwest::StatusCode::FORBIDDEN {
+            // Same user-facing message the download paths use.
+            anyhow::bail!("{}", FORBIDDEN_MESSAGE);
+        }
+        if status != reqwest::StatusCode::PARTIAL_CONTENT && !status.is_success() {
+            anyhow::bail!("probe request returned {}", status);
+        }
         let header = |h: reqwest::header::HeaderName| {
             resp.headers()
                 .get(h)
@@ -979,31 +1278,37 @@ impl Engine {
                 name = f;
             }
         }
-        if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT {
+        if status == reqwest::StatusCode::PARTIAL_CONTENT {
             let total = resp
                 .headers()
                 .get(reqwest::header::CONTENT_RANGE)
                 .and_then(|v| v.to_str().ok())
                 .and_then(|s| s.rsplit('/').next())
                 .and_then(|n| n.parse::<u64>().ok());
-            return Ok(ProbeInfo {
+            return Ok((
+                ProbeInfo {
+                    size: total,
+                    ranges: true,
+                    name,
+                    etag,
+                    last_modified,
+                    status: status.as_u16(),
+                },
+                None,
+            ));
+        }
+        let total = resp.content_length();
+        Ok((
+            ProbeInfo {
                 size: total,
-                ranges: true,
+                ranges: false,
                 name,
                 etag,
                 last_modified,
-                status: resp.status().as_u16(),
-            });
-        }
-        let total = resp.content_length();
-        Ok(ProbeInfo {
-            size: total,
-            ranges: false,
-            name,
-            etag,
-            last_modified,
-            status: resp.status().as_u16(),
-        })
+                status: status.as_u16(),
+            },
+            Some(resp),
+        ))
     }
 
     /// Download `url` into `dir`. Returns the final file path.
@@ -1048,13 +1353,20 @@ impl Engine {
         anyhow::ensure!(!urls.is_empty(), "no URLs given");
         std::fs::create_dir_all(dir)?;
         let url = urls[0].as_str();
-        let origin = self.probe_full(url).await?;
+        let (origin, prefetched) = self.probe_full_inner(url, Some(&cfg)).await?;
         let (total_opt, ranges, name) = (origin.size, origin.ranges, origin.name.clone());
         let mut out = dir.join(&name);
         // Auto-rename: a finished file with the same name (and no
-        // resume sidecar — a sidecar means "resume me", same path)
-        // is kept; the new download goes to "name (1).ext" etc.
-        if cfg.auto_rename && out.exists() && !has_resume_sidecar(&out) {
+        // resume sidecar FOR THIS URL — a sidecar means "resume me",
+        // same path) is kept; the new download goes to
+        // "name (1).ext" etc. v2.4.3: the sidecar's recorded URL is
+        // checked, not just its existence — a sidecar left by a
+        // DIFFERENT download of a same-named file must not make us
+        // resume (or skip renaming over) the wrong bytes.
+        if cfg.auto_rename
+            && out.exists()
+            && sidecar_url(&out).as_deref() != Some(url)
+        {
             let stem = out
                 .file_stem()
                 .map(|s| s.to_string_lossy().into_owned())
@@ -1066,9 +1378,11 @@ impl Engine {
                     None => format!("{} ({})", stem, n),
                 };
                 let cand = dir.join(cand_name);
-                // A candidate with a live sidecar is a resumable
-                // earlier attempt of this same download — take it.
-                if !cand.exists() || has_resume_sidecar(&cand) {
+                // A candidate whose sidecar belongs to THIS URL is a
+                // resumable earlier attempt of this same download —
+                // take it. A candidate with a FOREIGN sidecar is
+                // another download's partial: skip it too.
+                if !cand.exists() || sidecar_url(&cand).as_deref() == Some(url) {
                     out = cand;
                     break;
                 }
@@ -1077,9 +1391,31 @@ impl Engine {
         let total = total_opt.unwrap_or(0);
         progress.total.store(total, Ordering::Relaxed);
 
+        // Disk-space guard (v2.4.3, ideas round): refuse up front
+        // when the volume cannot hold the bytes still missing,
+        // instead of dying mid-download with a torn partial. Bytes
+        // already on disk (a resumed, preallocated file) don't count
+        // against the space needed.
+        if total > 0 {
+            let existing = std::fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+            let need = total.saturating_sub(existing.min(total));
+            if need > 0 {
+                if let Ok(free) = fs2::free_space(dir) {
+                    anyhow::ensure!(
+                        free >= need,
+                        "not enough free disk space: {} more bytes needed, {} available",
+                        need,
+                        free
+                    );
+                }
+            }
+        }
+
         if !ranges || total == 0 {
-            // Fallback: single stream (server cannot do ranges).
-            self.download_single(url, &out, progress.clone(), pause.clone(), cfg)
+            // Fallback: single stream (server cannot do ranges). The
+            // probe's 200 response is handed over so the body is not
+            // fetched twice (v2.4.3).
+            self.download_single(url, &out, progress.clone(), pause.clone(), cfg, prefetched)
                 .await?;
             return Ok(out);
         }
@@ -1095,7 +1431,7 @@ impl Engine {
             if m == url {
                 continue;
             }
-            if let Ok(mi) = self.probe_full(m).await {
+            if let Ok((mi, _)) = self.probe_full_inner(m, Some(&cfg)).await {
                 if mi.size == Some(total)
                     && mi.ranges
                     && mirror_validators_ok(&origin, &mi)
@@ -1246,6 +1582,18 @@ impl Engine {
                     if pause_f.load(Ordering::Relaxed) {
                         break;
                     }
+                    // v2.4.3 (audit item 1): also stop when the
+                    // download is FINISHED or FAILED. This loop used
+                    // to break only on pause, so after Done deleted
+                    // the sidecar the still-running loop rewrote it
+                    // within 2 s — resurrecting a "resume state" for
+                    // a complete file (and leaking the task forever).
+                    if matches!(
+                        *prog_f.status.lock().unwrap(),
+                        Status::Done | Status::Error
+                    ) {
+                        break;
+                    }
                     let snapshot = chunks_f.lock().unwrap().clone();
                     let segs: Vec<f32> = snapshot
                         .iter()
@@ -1375,6 +1723,10 @@ impl Engine {
             }
             let want = target_workers.load(Ordering::Relaxed);
             let have = active.load(Ordering::Relaxed);
+            // Keep the displayed worker count live (v2.4.3): it used
+            // to be written only at spawn time, so the GUI kept
+            // showing the initial pool size after workers exited.
+            progress.workers.store(have, Ordering::Relaxed);
             let claimable = {
                 let ch = chunks.lock().unwrap();
                 ch.iter()
@@ -1405,7 +1757,7 @@ impl Engine {
                         conns: conns.clone(),
                         next_conn: next_conn.clone(),
                         claim_counter: claim_counter.clone(),
-                        cfg,
+                        cfg: cfg.clone(),
                     };
                     handles.push(tokio::spawn(async move {
                         worker(c, ctx, f, ch, pg, pf).await;
@@ -1436,7 +1788,33 @@ impl Engine {
                 *progress.status.lock().unwrap() = Status::Paused;
                 return Ok(out);
             }
-            if let Some(e) = progress.error.lock().unwrap().clone() {
+            let fatal_err = progress.error.lock().unwrap().clone();
+            if let Some(e) = fatal_err {
+                // v2.4.3: do NOT abandon the pool on the first
+                // worker's fatal error. The old code returned here
+                // immediately, leaving the other workers running
+                // detached against a file the caller already
+                // considered finished-with-error. Workers now stop
+                // on `progress.error` itself (see worker/run_claim),
+                // so await every handle, persist the chunk map for
+                // a later resume, and only then surface the error.
+                // (The caller's pause flag is deliberately NOT
+                // touched — the Manager reads it to tell a pause
+                // apart from an error.)
+                for h in handles.drain(..) {
+                    let _ = h.await;
+                }
+                let snapshot = chunks.lock().unwrap().clone();
+                let st = ResumeState {
+                    url: url.to_string(),
+                    total,
+                    chunks: snapshot,
+                    etag: origin.etag.clone(),
+                    last_modified: origin.last_modified.clone(),
+                };
+                if let Ok(text) = serde_json::to_string(&st) {
+                    let _ = crate::fsutil::atomic_write(&sp, text.as_bytes());
+                }
                 *progress.status.lock().unwrap() = Status::Error;
                 return Err(anyhow!(e));
             }
@@ -1502,6 +1880,7 @@ impl Engine {
         progress: Arc<Progress>,
         pause: Arc<AtomicBool>,
         cfg: EngineConfig,
+        prefetched: Option<reqwest::Response>,
     ) -> Result<()> {
         // Single-stream downloads (no range support) — v2.3 rework
         // of pitfall #14. A sidecar (`<file>.rdm-single.json`)
@@ -1515,10 +1894,11 @@ impl Engine {
         let sp = single_state_path(out);
         let max_attempts = cfg.max_chunk_retries.max(1);
         let mut attempt: u32 = 0;
+        let mut prefetched = prefetched;
         loop {
             attempt += 1;
             match self
-                .single_attempt(url, out, &sp, &progress, &pause, &cfg)
+                .single_attempt(url, out, &sp, &progress, &pause, &cfg, prefetched.take())
                 .await
             {
                 Ok(SingleOutcome::Done) => {
@@ -1560,6 +1940,7 @@ impl Engine {
         progress: &Arc<Progress>,
         pause: &Arc<AtomicBool>,
         cfg: &EngineConfig,
+        prefetched: Option<reqwest::Response>,
     ) -> Result<SingleOutcome> {
         // Load prior partial state, if any.
         let prior: Option<SingleState> = std::fs::read_to_string(sp)
@@ -1574,14 +1955,23 @@ impl Engine {
             0
         };
 
-        let mut req = self.client().get(url);
-        if resume_from > 0 {
-            req = req.header(
-                reqwest::header::RANGE,
-                format!("bytes={}-", resume_from),
-            );
-        }
-        let mut resp = req.send().await.context("download request failed")?;
+        // v2.4.3: consume the probe's already-open 200 response
+        // when there is nothing to resume — the file body is not
+        // fetched twice. A resume always issues its own Range
+        // request (the prefetched body starts at byte 0).
+        let mut resp = match prefetched {
+            Some(r) if resume_from == 0 => r,
+            _ => {
+                let mut req = apply_cfg_headers(self.client().get(url), cfg);
+                if resume_from > 0 {
+                    req = req.header(
+                        reqwest::header::RANGE,
+                        format!("bytes={}-", resume_from),
+                    );
+                }
+                req.send().await.context("download request failed")?
+            }
+        };
         let status = resp.status();
         // Status guard (v2.2, item 6): an error response is not a
         // file. Before this, a 403/404 on a non-range server was
@@ -1622,7 +2012,19 @@ impl Engine {
                 file = File::create(out)?;
                 got = 0;
             } else {
-                file = File::options().append(true).open(out)?;
+                // v2.4.3 (critical audit #2): do NOT open with
+                // append(true) against the sidecar's word alone.
+                // The sidecar is flushed only every 1 MiB, so after
+                // a crash the file can hold up to 1 MiB MORE than
+                // the recorded `got`; appends would land at the
+                // physical end while the Range stream starts at the
+                // recorded offset, splicing a duplicated megabyte
+                // into the middle of the file. Truncate the
+                // unrecorded tail first — appends then land exactly
+                // at `resume_from`.
+                file = File::options().write(true).open(out)?;
+                file.set_len(resume_from)?;
+                file.seek(std::io::SeekFrom::End(0))?;
                 got = resume_from;
             }
         } else {
@@ -1755,6 +2157,13 @@ async fn worker(
         if pause.load(Ordering::Relaxed) {
             return;
         }
+        // v2.4.3: a fatal error anywhere in the pool stops every
+        // worker — the supervisor awaits all handles before
+        // surfacing the error, and a pool that kept claiming would
+        // deadlock that wait (and keep writing to a failed file).
+        if progress.error.lock().unwrap().is_some() {
+            return;
+        }
         // Claim the unfinished chunk with the most remaining work.
         let claim = {
             let mut ch = chunks.lock().unwrap();
@@ -1807,7 +2216,7 @@ async fn worker(
             &progress,
             &pause,
             &conn,
-            ctx.cfg,
+            ctx.cfg.clone(),
         )
         .await;
 
@@ -2063,8 +2472,7 @@ async fn run_claim(
     cfg: EngineConfig,
 ) -> ClaimOutcome {
     // — Response wait, sliced so pause/abort/stall all land promptly. —
-    let send_fut = client
-        .get(url)
+    let send_fut = apply_cfg_headers(client.get(url), &cfg)
         .header(reqwest::header::RANGE, format!("bytes={}-{}", from, to))
         .send();
     tokio::pin!(send_fut);
@@ -2077,7 +2485,9 @@ async fn run_claim(
                 return ClaimOutcome::Retry(format!("request failed: {}", e));
             }
             Err(_) => {
-                if pause.load(Ordering::Relaxed) {
+                if pause.load(Ordering::Relaxed)
+                    || progress.error.lock().unwrap().is_some()
+                {
                     unclaim(chunks, idx);
                     return ClaimOutcome::Paused;
                 }
@@ -2200,7 +2610,9 @@ async fn run_claim(
             Err(_) => {
                 // No data this slice. Pause and killer verdicts first,
                 // then the hard stall timeout.
-                if pause.load(Ordering::Relaxed) {
+                if pause.load(Ordering::Relaxed)
+                    || progress.error.lock().unwrap().is_some()
+                {
                     let _ = flush_buffer(file, &mut buf, buf_start, progress, chunks, idx);
                     unclaim(chunks, idx);
                     return ClaimOutcome::Paused;
@@ -2567,10 +2979,11 @@ mod tests {
                 .as_deref(),
             Some("http://127.0.0.1:10809")
         );
-        // Socks-only falls back to socks5.
+        // Socks-only falls back to socks5h (DNS resolved by the
+        // proxy — v2.4.3).
         assert_eq!(
             parse_proxy_server("socks=127.0.0.1:10810").as_deref(),
-            Some("socks5://127.0.0.1:10810")
+            Some("socks5h://127.0.0.1:10810")
         );
         // An entry that already has a scheme passes through.
         assert_eq!(
@@ -2592,12 +3005,272 @@ mod tests {
         e.apply_proxy("socks5", "socks5://127.0.0.1:1080", "");
         assert_eq!(
             e.resolved_proxy_url().as_deref(),
-            Some("socks5://127.0.0.1:1080")
+            Some("socks5h://127.0.0.1:1080")
         );
         e.apply_proxy("http", "", "");
         assert_eq!(e.resolved_proxy_url(), None);
         e.apply_proxy("none", "127.0.0.1:8080", "");
         assert_eq!(e.resolved_proxy_url(), None);
+    }
+
+    // — v2.4.3: SOCKS DNS + NoProxy translation + CD case —
+
+    #[test]
+    fn manual_proxy_url_upgrades_socks_to_socks5h() {
+        assert_eq!(
+            manual_proxy_url("socks5", "127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            manual_proxy_url("socks5", "socks5://127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            manual_proxy_url("socks5", "socks5h://127.0.0.1:1080"),
+            "socks5h://127.0.0.1:1080"
+        );
+        assert_eq!(
+            manual_proxy_url("http", "127.0.0.1:8080"),
+            "http://127.0.0.1:8080"
+        );
+    }
+
+    #[test]
+    fn no_proxy_translation_handles_windows_patterns() {
+        assert_eq!(translate_no_proxy_str("127.*"), "127.0.0.0/8");
+        assert_eq!(translate_no_proxy_str("192.168.*"), "192.168.0.0/16");
+        assert_eq!(translate_no_proxy_str("*.local"), ".local");
+        assert_eq!(translate_no_proxy_str("<local>"), "localhost");
+        assert_eq!(
+            translate_no_proxy_str("localhost;127.*;<local>;*.lan"),
+            "localhost,127.0.0.0/8,localhost,.lan"
+        );
+        assert_eq!(translate_no_proxy_str(""), "");
+        assert!(translate_no_proxy("127.*").is_some());
+    }
+
+    #[test]
+    fn content_disposition_param_names_are_case_insensitive() {
+        let cd = "attachment; FileName=\"Movie.MKV\"";
+        assert_eq!(
+            filename_from_content_disposition(cd).as_deref(),
+            Some("Movie.MKV")
+        );
+        let cd = "attachment; FILENAME*=UTF-8''Report%20Final.pdf";
+        assert_eq!(
+            filename_from_content_disposition(cd).as_deref(),
+            Some("Report Final.pdf")
+        );
+    }
+
+    // — v2.4.3: local-server regression tests —
+    //
+    // A tiny one-request-per-connection HTTP server on a thread.
+    // The handler sees the raw request head and returns
+    // (status, extra headers, body). `Connection: close` is always
+    // sent, so every engine request is a fresh connection the
+    // accept loop can serve sequentially.
+
+    fn serve<F>(handler: F) -> (u16, std::thread::JoinHandle<()>)
+    where
+        F: Fn(&str) -> (u16, Vec<(String, String)>, Vec<u8>) + Send + Sync + 'static,
+    {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let handler = std::sync::Arc::new(handler);
+        let th = std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut s) = stream else { break };
+                let h = handler.clone();
+                std::thread::spawn(move || {
+                    let mut buf: Vec<u8> = Vec::new();
+                    let mut tmp = [0u8; 4096];
+                    loop {
+                        match s.read(&mut tmp) {
+                            Ok(0) => return,
+                            Ok(n) => {
+                                buf.extend_from_slice(&tmp[..n]);
+                                if buf.windows(4).any(|w| w == b"\r\n\r\n") {
+                                    break;
+                                }
+                            }
+                            Err(_) => return,
+                        }
+                    }
+                    let head = String::from_utf8_lossy(&buf).into_owned();
+                    let (status, headers, body) = h(&head);
+                    let reason = match status {
+                        200 => "OK",
+                        206 => "Partial Content",
+                        404 => "Not Found",
+                        416 => "Range Not Satisfiable",
+                        _ => "X",
+                    };
+                    let mut out = format!(
+                        "HTTP/1.1 {} {}\r\nContent-Length: {}\r\nConnection: close\r\n",
+                        status,
+                        reason,
+                        body.len()
+                    );
+                    for (k, v) in headers {
+                        out.push_str(&format!("{}: {}\r\n", k, v));
+                    }
+                    out.push_str("\r\n");
+                    let _ = s.write_all(out.as_bytes());
+                    let _ = s.write_all(&body);
+                });
+            }
+        });
+        (port, th)
+    }
+
+    fn range_of(head: &str) -> Option<String> {
+        head.lines()
+            .find(|l| l.to_ascii_lowercase().starts_with("range:"))
+            .map(|l| l.split(':').nth(1).unwrap_or("").trim().to_string())
+    }
+
+    #[tokio::test]
+    async fn probe_retries_without_range_when_range_is_rejected() {
+        // Audit A5: a server that 416s the bytes=0-0 probe but serves
+        // a plain GET must not block the download at probe time.
+        let (port, _th) = serve(|head| {
+            if range_of(head).is_some() {
+                (416, vec![], b"no ranges here".to_vec())
+            } else {
+                (200, vec![], b"hello".to_vec())
+            }
+        });
+        let e = Engine::new().expect("engine");
+        e.apply_proxy("none", "", "");
+        let url = format!("http://127.0.0.1:{}/file.bin", port);
+        let (size, ranges, _name) = e.probe(&url).await.expect("probe must succeed");
+        assert_eq!(size, Some(5));
+        assert!(!ranges);
+    }
+
+    #[tokio::test]
+    async fn probe_rejects_http_error_status() {
+        // v2.4.3: an error page is not a file — the probe must fail
+        // instead of reporting the error page's length as the size.
+        let (port, _th) = serve(|_head| (404, vec![], b"not found page".to_vec()));
+        let e = Engine::new().expect("engine");
+        e.apply_proxy("none", "", "");
+        let url = format!("http://127.0.0.1:{}/missing.bin", port);
+        let err = e.probe_full(&url).await.expect_err("probe must fail");
+        assert!(format!("{}", err).contains("404"), "err: {}", err);
+    }
+
+    #[tokio::test]
+    async fn completed_download_does_not_resurrect_its_sidecar() {
+        // Audit item 1 (severe): the periodic state-save loop used to
+        // break only on pause, so within 2 s of completion it rewrote
+        // the .rdm.json the completion path had just deleted.
+        let body: Vec<u8> = (0..4096u32).map(|i| (i % 251) as u8).collect();
+        let body2 = body.clone();
+        let (port, _th) = serve(move |head| {
+            let total = body2.len();
+            if let Some(r) = range_of(head) {
+                let span = r.trim_start_matches("bytes=");
+                let mut it = span.split('-');
+                let start: usize = it.next().unwrap_or("0").parse().unwrap_or(0);
+                let end: usize = it
+                    .next()
+                    .and_then(|v| v.parse().ok())
+                    .unwrap_or(total - 1);
+                let slice = body2[start..=end.min(total - 1)].to_vec();
+                (
+                    206,
+                    vec![(
+                        "Content-Range".to_string(),
+                        format!("bytes {}-{}/{}", start, end, total),
+                    )],
+                    slice,
+                )
+            } else {
+                (200, vec![], body2.clone())
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rdm-eng-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let e = Engine::new().expect("engine");
+        e.apply_proxy("none", "", "");
+        let url = format!("http://127.0.0.1:{}/file.bin", port);
+        let progress = Progress::new();
+        let out = e
+            .download(&url, &dir, Arc::new(AtomicBool::new(false)), progress)
+            .await
+            .expect("download must succeed");
+        assert_eq!(std::fs::read(&out).unwrap(), body);
+        let sp = state_path(&out);
+        assert!(!sp.exists(), "sidecar must be gone at completion");
+        tokio::time::sleep(Duration::from_millis(2600)).await;
+        assert!(
+            !sp.exists(),
+            "sidecar was resurrected by the state-save loop after Done"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[tokio::test]
+    async fn single_stream_resume_truncates_unrecorded_tail() {
+        // Critical audit #2: the single-stream sidecar is flushed
+        // every 1 MiB, so the file can hold MORE bytes than the
+        // sidecar records. Resuming with append(true) spliced the
+        // Range stream onto the physical end — duplicating bytes.
+        // The fix truncates the file to the recorded offset first.
+        let body: Vec<u8> = (0..3000u32).map(|i| (i % 253) as u8).collect();
+        let body2 = body.clone();
+        let (port, _th) = serve(move |head| {
+            let total = body2.len();
+            match range_of(head).as_deref() {
+                Some("bytes=0-0") | None => (200, vec![], body2.clone()),
+                Some(r) => {
+                    let start: usize = r
+                        .trim_start_matches("bytes=")
+                        .trim_end_matches('-')
+                        .parse()
+                        .unwrap_or(0);
+                    (
+                        206,
+                        vec![(
+                            "Content-Range".to_string(),
+                            format!("bytes {}-{}/{}", start, total - 1, total),
+                        )],
+                        body2[start..].to_vec(),
+                    )
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rdm-eng1-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let url = format!("http://127.0.0.1:{}/file.bin", port);
+        // Crash state: the file already holds the FULL body (bytes
+        // written but never recorded), the sidecar says 1000.
+        let out = dir.join("file.bin");
+        std::fs::write(&out, &body).unwrap();
+        std::fs::write(
+            single_state_path(&out),
+            format!("{{\"url\":\"{}\",\"got\":1000}}", url),
+        )
+        .unwrap();
+        let e = Engine::new().expect("engine");
+        e.apply_proxy("none", "", "");
+        let progress = Progress::new();
+        let got = e
+            .download(&url, &dir, Arc::new(AtomicBool::new(false)), progress)
+            .await
+            .expect("resume must succeed");
+        assert_eq!(got, out);
+        assert_eq!(
+            std::fs::read(&out).unwrap(),
+            body,
+            "resumed file must be byte-exact, not spliced"
+        );
+        let _ = std::fs::remove_dir_all(&dir);
     }
 
     // — Items 2 + 4: validator comparison —

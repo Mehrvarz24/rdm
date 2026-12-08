@@ -6,8 +6,34 @@ on:
   workflow_dispatch:
 
 jobs:
+  # v2.4.3: the test suite runs on WINDOWS too. It used to run only
+  # on Linux (local dev), which is exactly how the Windows-only
+  # bugs — schannel TLS defaults, registry proxy, path separators —
+  # kept slipping through every green test run.
+  test-windows:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust (stable)
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Rust cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: . -> target
+
+      - name: Install Python (integration-test harness)
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: cargo test (library + CLI, Windows)
+        run: cargo test
+
   build:
     runs-on: windows-latest
+    needs: test-windows
     steps:
       - uses: actions/checkout@v4
 

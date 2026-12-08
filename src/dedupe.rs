@@ -78,11 +78,14 @@ impl DedupeIndex {
     /// the URL was seen before with the same size.
     pub fn check_url(&self, url: Option<&str>, size: Option<u64>) -> Verdict {
         if let (Some(u), Some(sz)) = (url, size) {
-            if let Some(e) = self
-                .entries
-                .iter()
-                .find(|e| e.url.as_deref() == Some(u) && e.size == sz)
-            {
+            // v2.4.3: match the entry's whole URL history (`urls`),
+            // not just the first-seen `url` — hash_for_url already
+            // did this, check_url silently forgot URLs recorded as
+            // second sources of the same content.
+            if let Some(e) = self.entries.iter().find(|e| {
+                (e.url.as_deref() == Some(u) || e.urls.iter().any(|x| x == u))
+                    && e.size == sz
+            }) {
                 return Verdict::Duplicate {
                     path: PathBuf::from(&e.path),
                     sha256: e.sha256.clone(),
@@ -129,6 +132,19 @@ impl DedupeIndex {
         size: u64,
         url: Option<&str>,
     ) -> Result<()> {
+        // v2.4.3: callers each open their OWN index instance, so two
+        // downloads finishing together used to load-modify-save over
+        // each other and silently lose one record. Serialize records
+        // process-wide and reload the on-disk state under the lock
+        // before mutating, so a record always builds on the latest
+        // saved entries.
+        static INDEX_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let _guard = INDEX_LOCK.lock().unwrap();
+        if let Ok(text) = std::fs::read_to_string(&self.file) {
+            if let Ok(fresh) = serde_json::from_str::<Vec<DedupeEntry>>(&text) {
+                self.entries = fresh;
+            }
+        }
         if let Some(e) = self
             .entries
             .iter_mut()
@@ -199,4 +215,48 @@ pub fn hash_bytes(data: &[u8]) -> String {
     let mut h = Sha256::new();
     h.update(data);
     format!("{:x}", h.finalize())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn check_url_matches_secondary_urls() {
+        let dir = std::env::temp_dir().join(format!("rdm-dedupe-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("index.json");
+        let mut idx = DedupeIndex::open(file.clone());
+        idx.record("abc", Path::new("/tmp/a.bin"), 10, Some("https://a/1"))
+            .unwrap();
+        // Same content from a second URL: recorded alongside.
+        idx.record("abc", Path::new("/tmp/a.bin"), 10, Some("https://b/2"))
+            .unwrap();
+        // The second URL must now verdict as a duplicate too.
+        match idx.check_url(Some("https://b/2"), Some(10)) {
+            Verdict::Duplicate { .. } => {}
+            other => panic!("expected Duplicate, got {:?}", other),
+        }
+        assert!(idx.hash_for_url("https://b/2").is_some());
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn concurrent_instances_do_not_lose_records() {
+        let dir = std::env::temp_dir().join(format!("rdm-dedupe2-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("index.json");
+        // Two instances opened from the same (empty) starting state.
+        let mut a = DedupeIndex::open(file.clone());
+        let mut b = DedupeIndex::open(file.clone());
+        a.record("h1", Path::new("/tmp/1"), 1, Some("https://a/1"))
+            .unwrap();
+        b.record("h2", Path::new("/tmp/2"), 2, Some("https://b/2"))
+            .unwrap();
+        let after = DedupeIndex::open(file);
+        assert_eq!(after.entries().len(), 2, "both records must survive");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
