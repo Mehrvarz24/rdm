@@ -29,7 +29,14 @@ jobs:
           python-version: "3.12"
 
       - name: cargo test (library + CLI, Windows)
-        run: cargo test
+        shell: bash
+        run: |
+          set -o pipefail
+          cargo test 2>&1 | tee test-output.txt || {
+            echo "## Windows test failures" >> "$GITHUB_STEP_SUMMARY"
+            grep -E "^test .* FAILED|panicked at|error\[|^error" test-output.txt | head -30 | tee -a "$GITHUB_STEP_SUMMARY" | while IFS= read -r line; do echo "::error::$line"; done
+            exit 1
+          }
 
   build:
     runs-on: windows-latest
