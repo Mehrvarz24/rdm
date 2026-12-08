@@ -1433,7 +1433,12 @@ mod tests {
             r#"{"url":"https://example.com/big.bin","total":16,"chunks":[{"start":0,"end":15,"got":8}]}"#,
         )
         .unwrap();
-        let dir_s = dir.display().to_string();
+        // JSON-escape the dir before interpolating it by hand: on
+        // Windows the path contains backslashes, which are escape
+        // characters in JSON — the unescaped string was invalid
+        // JSON there and restore silently yielded zero tasks (the
+        // first windows-latest CI run caught exactly this).
+        let dir_s = dir.display().to_string().replace('\\', "\\\\");
         let json = format!(
             r#"[
               {{"id": 5, "kind": "HTTP", "url": "https://example.com/big.bin",
