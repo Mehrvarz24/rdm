@@ -1,6 +1,6 @@
 [package]
 name = "rdm-tauri"
-version = "2.5.0"
+version = "2.6.0"
 edition = "2021"
 description = "RDM desktop app — Tauri v2 shell over the rdm library"
 

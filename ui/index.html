@@ -8,7 +8,7 @@
 <style>
 @font-face{font-family:"Vazirmatn";src:local("Vazirmatn"),url(fonts/Vazirmatn-Regular.ttf) format("truetype");font-weight:100 500;font-display:swap}
 @font-face{font-family:"Vazirmatn";src:local("Vazirmatn Bold"),url(fonts/Vazirmatn-Bold.ttf) format("truetype");font-weight:600 900;font-display:swap}
-@font-face{font-family:"JetBrains Mono";src:local("JetBrains Mono"),local("JetBrainsMono-Regular"),local("Cascadia Mono"),local("Consolas");font-display:swap}
+/* v2.6: no bundled mono font — a clean system stack (the old JetBrains Mono @font-face had no src file and fell back inconsistently) */
 :root{
   color-scheme:light;
   --page:#fbfbfc; --card:#f1f1f3; --card-white:#ffffff; --surface:#ffffff; --surface2:#f1f1f3;
@@ -16,7 +16,7 @@
   --darkbar:#17171a; --darkbar-text:#c9c9d1; --track:#e3e3e8; --seg-pending:#dcdce1;
   --input-bg:#f1f1f3; --shadow:0 10px 30px rgba(0,0,0,.04);
   --dl-top:#ffffff; --dl-shadow:0 1px 2px rgba(16,16,20,.04),0 10px 24px rgba(16,16,20,.05);
-  --radius:36px;
+  --radius:14px;
   /* accent: Persian red (default) */
   --accent:#CC3333; --accent-dark:#A82828; --accent-text:#A82828; --accent-soft:#FDECEC; --accent-mid:#E88A8A; --accent-on-dark:#F2A3A3;
 }
@@ -45,9 +45,10 @@ html[data-theme="dark"][data-accent="leaf"]{--accent:#729F74;--accent-dark:#86B0
 *{box-sizing:border-box}
 html,body{margin:0;padding:0;overflow-x:clip}
 body{font-family:"Vazirmatn",system-ui,sans-serif;background:var(--page);color:var(--text);-webkit-font-smoothing:antialiased}
-button,input,select{font-family:inherit;min-height:44px}
-.mono{font-family:"JetBrains Mono",monospace;direction:ltr;unicode-bidi:isolate;display:inline-block;white-space:nowrap;letter-spacing:-.02em;vertical-align:baseline}
-.page{max-width:880px;margin:0 auto;padding:28px 18px 120px}
+button,input,select{font-family:inherit;min-height:32px}
+body{font-size:13px}
+.mono{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;direction:ltr;unicode-bidi:isolate;display:inline-block;white-space:nowrap;letter-spacing:-.02em;vertical-align:baseline}
+.page{max-width:none;margin:0;padding:12px 14px 96px}
 .ic{width:20px;height:20px;flex:none;fill:none;stroke:currentColor;stroke-width:1.8;stroke-linecap:round;stroke-linejoin:round;display:inline-block;vertical-align:middle}
 .ic.sm{width:16px;height:16px}
 .ic.lg{width:22px;height:22px}
@@ -55,14 +56,14 @@ html[dir="ltr"] .flip-ltr{transform:scaleX(-1)}
 
 /* HEADER */
 .hero-head{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:6px 4px 0}
-.hero-head h1{margin:0;font-family:"JetBrains Mono",monospace;font-size:clamp(46px,7.5vw,64px);line-height:.95;font-weight:800;letter-spacing:-.06em;direction:ltr}
-.hero-sub{display:flex;align-items:center;gap:10px;margin-top:14px;padding:0 4px;flex-wrap:wrap}
+.hero-head h1{margin:0;font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:23px;line-height:1.1;font-weight:800;letter-spacing:-.03em;direction:ltr}
+.hero-sub{display:flex;align-items:center;gap:8px;margin-top:6px;padding:0 4px;flex-wrap:wrap;font-size:12px}
 .hero-sub .swatches{margin-inline-start:auto}
 .hero-sub b{font-size:18px;font-weight:900}
 .hero-sub span{font-size:13px;color:var(--muted);font-weight:600}
 .hero-sub .dot{width:7px;height:7px;border-radius:99px;background:var(--accent);flex:none}
 .head-actions{display:flex;gap:8px;flex:none}
-.icon-pill{min-width:52px;height:52px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--text);display:grid;place-items:center;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.05);padding:0 10px}
+.icon-pill{min-width:36px;height:36px;border-radius:99px;border:1px solid var(--line);background:var(--surface);color:var(--text);display:grid;place-items:center;cursor:pointer;box-shadow:0 4px 18px rgba(0,0,0,.05);padding:0 10px}
 .lang-pill{font-size:14px;font-weight:800;letter-spacing:.02em}
 html[data-theme="light"] .ic-sun{display:none}
 html[data-theme="dark"] .ic-moon{display:none}
@@ -81,13 +82,13 @@ html[data-theme="dark"] .sw{border-color:rgba(255,255,255,.18)}
 .sw.active{box-shadow:0 0 0 2px var(--surface),0 0 0 4px var(--text)}
 
 /* ADD LINK */
-.add-pill{margin-top:20px;background:var(--darkbar);color:#fff;border-radius:999px;padding:8px;display:flex;align-items:center;gap:8px;box-shadow:0 12px 30px rgba(0,0,0,.12);max-width:100%}
+.add-pill{margin-top:10px;background:var(--darkbar);color:#fff;border-radius:999px;padding:8px;display:flex;align-items:center;gap:8px;box-shadow:0 12px 30px rgba(0,0,0,.12);max-width:100%}
 html[data-theme="dark"] .add-pill{border:1px solid var(--line)}
 .add-pill .ic{color:#9a9aa3;margin-inline-start:10px}
 .add-pill input{flex:1;min-width:0;background:transparent;border:0;outline:0;color:#fff;font-size:14px;padding:10px 4px;direction:ltr;text-align:left}
 .add-pill input::placeholder{color:#9a9aa3;font-family:"Vazirmatn",sans-serif;direction:rtl;text-align:right;font-size:13.5px}
 html[dir="ltr"] .add-pill input::placeholder{direction:ltr;text-align:left}
-.btn-add{background:var(--accent);color:var(--accent-fg);border:0;border-radius:999px;padding:0 20px;font-weight:900;font-size:14px;cursor:pointer;white-space:nowrap;min-height:46px;display:inline-flex;align-items:center;gap:7px}
+.btn-add{background:var(--accent);color:var(--accent-fg);border:0;border-radius:999px;padding:0 16px;font-weight:900;font-size:13px;cursor:pointer;white-space:nowrap;min-height:36px;display:inline-flex;align-items:center;gap:7px}
 .btn-add .ic{color:var(--accent-fg)}
 .btn-add:hover{background:var(--accent-dark)}
 .detect{display:none;background:#fff;color:#111;border-radius:999px;padding:7px 12px;font-size:11.5px;font-weight:800;white-space:nowrap}
@@ -99,29 +100,29 @@ html[dir="ltr"] .add-pill input::placeholder{direction:ltr;text-align:left}
 .pill-btn.active .ic{color:var(--accent)}
 
 /* BENTO CARDS */
-.stack{display:flex;flex-direction:column;gap:16px;margin-top:22px}
-.bento{position:relative;overflow:hidden;background:var(--card);border-radius:var(--radius);padding:26px 26px 24px}
+.stack{display:flex;flex-direction:column;gap:10px;margin-top:12px}
+.bento{position:relative;overflow:hidden;background:var(--card);border-radius:var(--radius);padding:14px 16px 13px}
 html[data-theme="dark"] .bento{border:1px solid var(--line)}
 .bento.white{background:var(--card-white);border:1px solid var(--line);box-shadow:var(--shadow)}
 .bento::before{content:"";position:absolute;top:0;inset-inline-start:26px;inset-inline-end:26px;height:2px;background:var(--line)}
 .bento.white::before{background:var(--accent);opacity:.85}
-.bento-num{font-family:"JetBrains Mono",monospace;font-size:12px;font-weight:700;color:var(--faint);direction:ltr;text-align:left;position:relative;z-index:2}
+.bento-num{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:12px;font-weight:700;color:var(--faint);direction:ltr;text-align:left;position:relative;z-index:2}
 .bento h2{margin:14px 0 4px;font-size:30px;line-height:1.15;font-weight:900;letter-spacing:-.02em;position:relative;z-index:2}
 .bento .sub{color:var(--muted);font-size:13.5px;font-weight:600;position:relative;z-index:2;line-height:1.8;overflow-wrap:break-word}
 
 /* SPEED */
 .speed-row{display:flex;align-items:flex-end;gap:18px;flex-wrap:wrap;margin-top:20px;position:relative;z-index:2}
 .big-speed{display:flex;align-items:baseline;gap:8px;direction:ltr;flex:none}
-.big-speed .num{font-family:"JetBrains Mono",monospace;font-size:64px;line-height:.9;font-weight:800;color:var(--accent);letter-spacing:-.05em}
+.big-speed .num{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:30px;line-height:1;font-weight:800;color:var(--accent);letter-spacing:-.04em}
 .big-speed .unit{font-size:12px;font-weight:800;color:var(--muted);letter-spacing:.08em}
 .speed-stats{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px;flex:1 1 250px;min-width:0}
 .sstat{min-width:0;background:var(--surface2);border-radius:14px;padding:10px 12px}
 .sstat span{display:block;font-size:11px;color:var(--faint);font-weight:700;line-height:1.5}
-.sstat b{font-family:"JetBrains Mono",monospace;font-size:15px;direction:ltr;display:block;margin-top:3px;white-space:nowrap;text-align:end}
-.chart-wrap{display:flex;gap:8px;direction:ltr;margin-top:22px;position:relative;z-index:2}
-.y-axis{display:flex;flex-direction:column;justify-content:space-between;font-family:"JetBrains Mono",monospace;font-size:10px;color:var(--faint);text-align:right;padding:2px 0 26px;flex:none}
+.sstat b{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:13px;direction:ltr;display:block;margin-top:3px;white-space:nowrap;text-align:end}
+.chart-wrap{display:flex;gap:8px;direction:ltr;margin-top:10px;position:relative;z-index:2}
+.y-axis{display:flex;flex-direction:column;justify-content:space-between;font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:10px;color:var(--faint);text-align:right;padding:2px 0 26px;flex:none}
 .chart-box{flex:1;min-width:0}
-.chart-box svg{width:100%;height:110px;display:block}
+.chart-box svg{width:100%;height:64px;display:block}
 .chart-grid{stroke:var(--line);stroke-width:1}
 .chart-line{fill:none;stroke:var(--accent);stroke-width:2;stroke-linecap:round;stroke-linejoin:round}
 .chart-area{fill:var(--accent);opacity:.07;stroke:none}
@@ -140,9 +141,9 @@ html[data-theme="dark"] .bento{border:1px solid var(--line)}
 .tabs{display:flex;gap:6px;flex-wrap:wrap;margin-top:18px;position:relative;z-index:2}
 .tab{border:0;background:var(--surface);color:var(--muted);border-radius:999px;padding:8px 15px;font-size:12.5px;font-weight:800;cursor:pointer}
 .tab.active{background:var(--accent);color:var(--accent-fg)}
-.dl{background:linear-gradient(180deg,var(--dl-top),var(--surface));border:1px solid var(--line);box-shadow:var(--dl-shadow);border-radius:20px;padding:14px 16px;margin-top:10px;position:relative;z-index:2;max-width:100%;cursor:pointer}
+.dl{background:linear-gradient(180deg,var(--dl-top),var(--surface));border:1px solid var(--line);box-shadow:var(--dl-shadow);border-radius:12px;padding:9px 12px;margin-top:7px;position:relative;z-index:2;max-width:100%;cursor:pointer}
 .dl-top{display:flex;gap:12px;align-items:flex-start;min-width:0}
-.ftype{width:40px;height:40px;flex:none;border-radius:12px;background:var(--accent-soft);display:grid;place-items:center;font-family:"JetBrains Mono",monospace;font-size:9px;font-weight:800;color:var(--accent-text);direction:ltr}
+.ftype{width:40px;height:40px;flex:none;border-radius:12px;background:var(--accent-soft);display:grid;place-items:center;font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:9px;font-weight:800;color:var(--accent-text);direction:ltr}
 .ftype.big{width:52px;height:52px;border-radius:16px;font-size:11px}
 .dl-main{flex:1 1 auto;min-width:0}
 .dl-name{font-size:15px;font-weight:800;white-space:nowrap;overflow:hidden;text-overflow:ellipsis;direction:ltr;text-align:right;line-height:1.5}
@@ -174,9 +175,9 @@ html[dir="ltr"] .dl-name{text-align:left}
 .dgrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(130px,1fr));gap:10px;margin-top:18px;position:relative;z-index:2}
 .dstat{background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:11px 14px;min-width:0}
 .dstat span{display:block;font-size:11px;color:var(--faint);font-weight:700;line-height:1.6}
-.dstat b{font-family:"JetBrains Mono",monospace;font-size:14.5px;direction:ltr;display:block;margin-top:2px;white-space:nowrap;text-align:end;overflow:hidden;text-overflow:ellipsis}
+.dstat b{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:14.5px;direction:ltr;display:block;margin-top:2px;white-space:nowrap;text-align:end;overflow:hidden;text-overflow:ellipsis}
 .dstat b.acc{color:var(--accent)}
-.drow{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:16px;padding:11px 14px;margin-top:10px;position:relative;z-index:2;max-width:100%}
+.drow{display:flex;align-items:center;gap:8px;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:10px;padding:8px 11px;margin-top:7px;position:relative;z-index:2;max-width:100%}
 .drow .lbl{font-size:12px;font-weight:800;color:var(--muted);flex:none}
 .drow .val{flex:1 1 180px;min-width:0;font-size:12px;color:var(--text);overflow:hidden;text-overflow:ellipsis}
 .detail-actions{display:flex;gap:8px;flex-wrap:wrap;margin-top:18px;position:relative;z-index:2}
@@ -188,7 +189,7 @@ html[dir="ltr"] .dl-name{text-align:left}
 .act-btn.paused{border-color:var(--accent-mid);color:var(--accent)}
 
 /* FEATURES + SETTINGS ROWS */
-.feat-row{display:flex;align-items:center;gap:12px;flex-wrap:wrap;background:var(--surface);border-radius:22px;padding:14px 16px;margin-top:10px;position:relative;z-index:2;max-width:100%}
+.feat-row{display:flex;align-items:center;gap:10px;flex-wrap:wrap;background:var(--surface);border-radius:12px;padding:9px 12px;margin-top:7px;position:relative;z-index:2;max-width:100%}
 .feat-ic{width:38px;height:38px;border-radius:12px;background:var(--accent-soft);display:grid;place-items:center;color:var(--accent);flex:none}
 .feat-ic .ic{width:19px;height:19px}
 .feat-info{flex:1 1 190px;min-width:0}
@@ -221,6 +222,23 @@ html[data-theme="dark"] .status-pill{border:1px solid var(--line)}
 .pulse{width:8px;height:8px;border-radius:99px;background:var(--accent);animation:pl 1.6s infinite;display:inline-block;flex:none}
 @keyframes pl{0%,100%{opacity:1}50%{opacity:.3}}
 @media (prefers-reduced-motion:reduce){.pulse,.segments i.act{animation:none}.bar i{transition:none}}
+/* v2.6: animations run ONLY while a download is active
+   (html.anim-live is set by the refresh loop), and the «حالت سبک»
+   lite mode kills them entirely for weak integrated GPUs. */
+html:not(.anim-live) .pulse{animation:none}
+html.lite *,html.lite *::before,html.lite *::after{animation:none!important;transition:none!important}
+.dl.err{border-color:color-mix(in srgb,#d33 55%,var(--line));background:linear-gradient(180deg,color-mix(in srgb,#d33 7%,var(--dl-top)),var(--surface))}
+.dl .sel-box{min-height:0;width:15px;height:15px;accent-color:var(--accent);cursor:pointer;flex:none}
+.dl-layout{display:grid;grid-template-columns:216px minmax(0,1fr);gap:14px;align-items:start}
+.dl-side{position:sticky;top:10px;display:flex;flex-direction:column;gap:6px}
+.dl-side .tab{display:flex;justify-content:space-between;align-items:center;width:100%;text-align:start}
+@media (max-width:760px){.dl-layout{grid-template-columns:1fr}.dl-side{position:static;flex-direction:row;flex-wrap:wrap}.dl-side .tab{width:auto}}
+#bulkBar{display:flex;gap:8px;align-items:center;flex-wrap:wrap;background:var(--surface);border:1px solid var(--line);border-radius:12px;padding:7px 11px;margin-top:7px}
+#ctxMenu{position:fixed;z-index:99;background:var(--surface);border:1px solid var(--line);border-radius:12px;box-shadow:0 14px 34px rgba(0,0,0,.22);padding:5px;min-width:180px}
+#ctxMenu button{display:flex;width:100%;align-items:center;gap:8px;background:none;border:0;color:var(--text);padding:7px 10px;border-radius:8px;cursor:pointer;font-size:12.5px;min-height:30px}
+#ctxMenu button:hover{background:var(--surface2)}
+#listSearch{width:100%;background:var(--input-bg);border:1px solid var(--line);border-radius:999px;padding:7px 13px;color:var(--text);outline:0}
+
 
 /* BOTTOM NAV — floating pill (item 9) */
 .bottom-nav{position:fixed;bottom:18px;left:50%;transform:translateX(-50%);z-index:55;width:fit-content;max-width:calc(100vw - 24px);margin:0;background:var(--darkbar);border-radius:999px;padding:6px;display:flex;gap:4px;box-shadow:0 16px 36px rgba(0,0,0,.22)}
@@ -240,16 +258,16 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 .set-nav button.active{background:var(--accent);color:var(--accent-fg);border-color:var(--accent)}
 .set-sec{display:none;margin-top:16px}
 .set-sec.active{display:block}
-.set-sec .bento{padding-top:22px}
-.srow{display:flex;align-items:center;gap:10px 12px;flex-wrap:wrap;background:var(--surface);border-radius:20px;padding:13px 16px;margin-top:10px;position:relative;z-index:2;max-width:100%;min-height:58px}
+.set-sec .bento{padding-top:13px}
+.srow{display:flex;align-items:center;gap:8px 10px;flex-wrap:wrap;background:var(--surface);border-radius:12px;padding:9px 12px;margin-top:7px;position:relative;z-index:2;max-width:100%;min-height:44px}
 .srow>label,.srow>.slabel{flex:1 1 150px;min-width:0;font-size:13.5px;font-weight:700;line-height:1.7;overflow-wrap:anywhere}
 .srow>label .mono,.srow>.slabel .mono{font-size:12px;font-weight:700}
 .srow>label.mix,.srow>.slabel.mix{display:flex;flex-wrap:wrap;gap:2px 6px;align-items:baseline}
 .srow input,.srow select{background:var(--input-bg);color:var(--text);border:1px solid transparent;border-radius:999px;padding:9px 14px;font-size:13px;font-weight:600;outline:0;flex:0 1 auto;min-width:0;max-width:100%}
 .srow select{max-width:min(100%,280px)}
 .srow input:focus,.srow select:focus{border-color:var(--accent)}
-.srow input.ltr{direction:ltr;text-align:left;font-family:"JetBrains Mono",monospace;font-size:12.5px}
-.srow input.num{width:104px;flex:none;direction:ltr;font-family:"JetBrains Mono",monospace}
+.srow input.ltr{direction:ltr;text-align:left;font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:12.5px}
+.srow input.num{width:104px;flex:none;direction:ltr;font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace}
 .srow input.path{flex:2 1 170px}
 .srow .unit{font-size:11.5px;color:var(--faint);font-weight:700;flex:0 1 auto;min-width:0;line-height:1.6}
 .srow .toggle{margin-inline-start:auto}
@@ -267,7 +285,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:#f2f2f5;color:#111}
 .group-head{display:flex;align-items:center;gap:8px;width:100%;margin-top:16px;background:none;border:0;color:var(--muted);font-size:13.5px;font-weight:900;cursor:pointer;padding:6px 4px;text-align:start;min-height:36px}
 .group-head .ic{width:16px;height:16px;transition:transform .2s}
 .group-head.closed .ic{transform:rotate(-90deg)}
-.group-head .cnt{font-family:"JetBrains Mono",monospace;font-size:11.5px;color:var(--faint)}
+.group-head .cnt{font-family:ui-monospace,"Cascadia Mono",Consolas,Menlo,monospace;font-size:11.5px;color:var(--faint)}
 .dl.child{margin-inline-start:30px}
 .dl.child::before{content:"";position:absolute;inset-inline-start:-18px;top:50%;width:12px;height:2px;background:var(--line)}
 /* the hidden attribute must always win — .prompt-card sets display:flex, which
@@ -526,17 +544,9 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
     <div class="head-actions">
       <button class="icon-pill lang-pill" id="langBtn" type="button" aria-label="Switch language / تغییر زبان">EN</button>
       <button class="icon-pill" id="themeBtn" type="button" aria-label="تغییر تم روشن / تیره"><svg class="ic lg ic-moon"><use href="#i-moon"/></svg><svg class="ic lg ic-sun"><use href="#i-sun"/></svg></button>
-      <button class="icon-pill" id="topSettingsBtn" type="button" aria-label="تنظیمات"><svg class="ic lg"><use href="#i-gear"/></svg></button>
     </div>
   </header>
-  <div class="hero-sub"><span class="dot"></span><b data-i18n="appTag">دانلود منیجر</b><span class="mono">v2.5.0 · Rust · Tauri</span><span class="swatches" role="group" aria-label="Accent color">
-    <button class="sw active" type="button" data-accent-btn="red" style="background:#CC3333" aria-label="قرمز ایرانی"></button>
-    <button class="sw" type="button" data-accent-btn="sea" style="background:#006994" aria-label="آبی دریا"></button>
-    <button class="sw" type="button" data-accent-btn="harbor" style="background:#1F6F8B" aria-label="آبی بندر"></button>
-    <button class="sw" type="button" data-accent-btn="moss" style="background:#8A9A5B" aria-label="سبز لجنی"></button>
-    <button class="sw" type="button" data-accent-btn="sage" style="background:#9CAF88" aria-label="سبز مریم‌گلی"></button>
-    <button class="sw" type="button" data-accent-btn="leaf" style="background:#4F7942" aria-label="سبز برگ"></button>
-  </span></div>
+  <div class="hero-sub"><span class="dot"></span><b data-i18n="appTag">دانلود منیجر</b><span class="mono">v2.6.0 · Rust · Tauri</span></div>
 
   <div id="mainView">
     <div class="add-pill">
@@ -577,18 +587,28 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       </span>
     </div>
 
+    <div class="prompt-card" id="delCard" hidden>
+      <span class="q" data-i18n="delConfirmQ">این دانلود حذف شود؟</span>
+      <span class="lnk mono" id="delName"></span>
+      <span class="acts">
+        <button class="btn-add" type="button" id="delYes" style="min-height:40px;background:#c22"><span data-i18n="delYes">حذف شود</span></button>
+        <button class="pill-btn" type="button" id="delNo"><span data-i18n="delNo">انصراف</span></button>
+      </span>
+    </div>
+    <div id="ctxMenu" hidden></div>
+
     <div class="stack">
       <!-- 01 SPEED -->
       <section class="bento white" id="speedCard">
         <div class="bento-num">01</div>
         <h2 data-i18n="liveSpeed">سرعت لحظه‌ای</h2>
-        <div class="sub"><span data-i18n="engineOn">موتور فعال</span> · <span class="mono" id="connCount">29</span> <span data-i18n="connsNow">اتصال هم‌زمان</span></div>
+        <div class="sub"><span data-i18n="engineOn">موتور فعال</span> · <span class="mono" id="connCount">—</span> <span data-i18n="connsNow">اتصال هم‌زمان</span></div>
         <div class="speed-row">
-          <div class="big-speed"><span class="num" id="bigSpeed">22.1</span><span class="unit">MB/S</span></div>
+          <div class="big-speed"><span class="num" id="bigSpeed">—</span><span class="unit">MB/S</span></div>
           <div class="speed-stats">
-            <div class="sstat"><span data-i18n="peakToday">رکورد این نشست</span><b>31.2 MB/s</b></div>
-            <div class="sstat"><span data-i18n="volToday">حجم این نشست</span><b>8.4 GB</b></div>
-            <div class="sstat"><span data-i18n="ramUse">مصرف رم</span><b>8.7 MB</b></div>
+            <div class="sstat"><span data-i18n="peakToday">رکورد این نشست</span><b>—</b></div>
+            <div class="sstat"><span data-i18n="volToday">مجموع حجم دانلودها</span><b>—</b></div>
+            <div class="sstat"><span data-i18n="ramUse">مصرف رم</span><b>—</b></div>
           </div>
         </div>
         <div class="chart-wrap" aria-hidden="true">
@@ -602,7 +622,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
             <div class="x-axis"><span data-i18n="s60ago">۶۰ ثانیه پیش</span><span data-i18n="s30ago">۳۰ ثانیه پیش</span><span data-i18n="now">حالا</span></div>
           </div>
         </div>
-        <div class="seg-head"><b data-i18n="piecesTitle">قطعه‌های دانلود جاری</b><span><span class="mono">11</span> <span data-i18n="pDone">کامل</span> · <span class="mono">2</span> <span data-i18n="pActive">در حال دانلود</span> · <span class="mono">3</span> <span data-i18n="pQueue">در صف</span></span></div>
+        <div class="seg-head"><b data-i18n="piecesTitle">قطعه‌های دانلود جاری</b><span><span class="mono" id="segDone">—</span> <span data-i18n="pDone">کامل</span> · <span class="mono" id="segActive">—</span> <span data-i18n="pActive">در حال دانلود</span> · <span class="mono" id="segQueue">—</span> <span data-i18n="pQueue">در صف</span></span></div>
         <div class="segments" id="segments" aria-hidden="true"></div>
       </section>
 
@@ -610,18 +630,29 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <section class="bento" id="downloadsCard">
         <div class="bento-num">02</div>
         <h2 data-i18n="downloads">دانلودها</h2>
-        <div class="sub" id="dlSub">۴ فایل · ۳ تا در حال دانلود</div>
-        <div class="tabs" role="tablist" aria-label="فیلتر دانلودها">
-          <button class="tab active" type="button" data-filter="all"><span data-i18n="all">همه</span> <span class="mono" id="cntAll">4</span></button>
-          <button class="tab" type="button" data-filter="active"><span data-i18n="downloading">در حال دانلود</span> <span class="mono" id="cntActive">3</span></button>
-          <button class="tab" type="button" data-filter="done"><span data-i18n="completed">کامل‌شده</span> <span class="mono" id="cntDone">1</span></button>
+        <div class="sub" id="dlSub">—</div>
+        <div class="dl-layout">
+         <aside class="dl-side">
+          <input type="text" id="listSearch" data-i18n-ph="searchListPh" placeholder="جستجو در دانلودها…">
+          <div class="tabs" role="tablist" aria-label="فیلتر دانلودها" style="display:contents">
+          <button class="tab active" type="button" data-filter="all"><span data-i18n="all">همه</span> <span class="mono" id="cntAll">—</span></button>
+          <button class="tab" type="button" data-filter="downloading"><span data-i18n="downloading">در حال دانلود</span> <span class="mono" id="cntActive">—</span></button>
+          <button class="tab" type="button" data-filter="queued"><span data-i18n="fQueued">در صف</span> <span class="mono" id="cntQueued">—</span></button>
+          <button class="tab" type="button" data-filter="paused"><span data-i18n="fPaused">متوقف</span> <span class="mono" id="cntPaused">—</span></button>
+          <button class="tab" type="button" data-filter="error"><span data-i18n="fError">خطادار</span> <span class="mono" id="cntError">—</span></button>
+          <button class="tab" type="button" data-filter="done"><span data-i18n="completed">کامل‌شده</span> <span class="mono" id="cntDone">—</span></button>
+          </div>
+         </aside>
+         <div class="dl-main">
+          <div id="bulkBar" hidden><span id="bulkCount"></span><button class="mini-btn" type="button" id="bulkResume"><span data-i18n="bulkResume">ادامه همه</span></button><button class="mini-btn" type="button" id="bulkPause"><span data-i18n="bulkPause">توقف همه</span></button><button class="mini-btn" type="button" id="bulkDelete"><span data-i18n="bulkDelete">حذف انتخاب‌شده‌ها</span></button><button class="mini-btn" type="button" id="bulkClear"><span data-i18n="bulkClear">لغو انتخاب</span></button></div>
+          <div id="dlList"></div>
+          <div class="empty-note" id="emptyNote" data-i18n="emptyList">اینجا چیزی نیست</div>
+         </div>
         </div>
-        <div id="dlList"></div>
-        <div class="empty-note" id="emptyNote" data-i18n="emptyList">اینجا چیزی نیست</div>
       </section>
     </div>
 
-    <div class="status-pill"><span style="display:inline-flex;gap:7px;align-items:center"><span class="pulse"></span> <span data-i18n="engineOn">موتور فعال</span></span><span><span data-i18n="totalSpeed">مجموع سرعت</span> <span class="mono g" id="statusSpeed">22.1 MB/s</span></span><span class="status-folder"><span data-i18n="folderLbl">پوشه:</span> <span class="mono">D:\Downloads</span></span></div>
+    <div class="status-pill"><span style="display:inline-flex;gap:7px;align-items:center"><span class="pulse"></span> <span data-i18n="engineOn">موتور فعال</span></span><span><span data-i18n="totalSpeed">مجموع سرعت</span> <span class="mono g" id="statusSpeed">—</span></span><span class="status-folder"><span data-i18n="folderLbl">پوشه:</span> <span class="mono">—</span></span></div>
   </div>
 
   <!-- DETAIL VIEW -->
@@ -688,7 +719,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
     </nav>
 
     <section class="set-sec active" data-sec="general"><div class="bento"><div class="bento-num">01</div><h2 data-i18n="secDownload">دانلود</h2><div class="sub" data-i18n="subGeneral">پوشه و رفتار پایه</div>
-      <div class="srow"><label for="setFolder" data-i18n="dlFolder">پوشه‌ی دانلود</label><input class="ltr path" id="setFolder" type="text" value="D:\Downloads"/><button class="mini-btn" type="button" id="pickFolderBtn"><svg class="ic sm"><use href="#i-folder"/></svg><span data-i18n="pickFolder">انتخاب پوشه…</span></button></div>
+      <div class="srow"><label for="setFolder" data-i18n="dlFolder">پوشه‌ی دانلود</label><input class="ltr path" id="setFolder" type="text" value=""/><button class="mini-btn" type="button" id="pickFolderBtn"><svg class="ic sm"><use href="#i-folder"/></svg><span data-i18n="pickFolder">انتخاب پوشه…</span></button></div>
       <div class="srow"><label for="setConn" data-i18n="connPerFile">اتصال هم‌زمان برای هر فایل</label><select id="setConn"><option value="0" data-i18n="optAuto">خودکار (تطبیقی)</option><option value="8">8</option><option value="16">16</option><option value="24">24</option><option value="32">32</option></select></div>
       <div class="srow"><label for="setQueue" data-i18n="maxConc">تعداد دانلود هم‌زمان</label><select id="setQueue"><option value="0" data-i18n="optDefault3">پیش‌فرض (۳ تا)</option><option value="1">1</option><option value="2">2</option><option value="3">3</option><option value="4">4</option><option value="5">5</option><option value="8">8</option></select></div>
       <div class="srow"><label for="setChunk" data-i18n="chunkSize">اندازه‌ی تیکه‌ها</label><select id="setChunk"><option value="0" data-i18n="optAuto">خودکار (تطبیقی)</option><option value="512">512 KB</option><option value="1024">1 MB</option><option value="4096">4 MB</option></select></div>
@@ -703,7 +734,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <div class="srow"><label for="setCap" data-i18n="speedCap">سقف سرعت دانلود</label><input class="num" id="setCap" type="number" value="0" min="0"/><span class="unit"><span class="mono">KB/s</span> — <span data-i18n="zeroInf">صفر یعنی نامحدود</span></span></div>
       <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b data-i18n="multiSrc">دانلود چندمنبعی</b><span class="feat-desc"><span data-i18n="multiSrcDesc">یک فایل از چند منبع هم‌زمان</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="چندمنبعی"></button></div></div>
       <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="lazyKiller">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="lazyDesc">اتصال کند یا گیرکرده خودکار جایگزین می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال"></button></div></div>
-      <div class="srow"><label for="setLazy" data-i18n="lazyThresh">آستانه‌ی کشتن اتصال</label><select id="setLazy"><option value="10" data-i18n="lazy10">کندتر از ۱۰٪ میانگین</option><option value="25" selected data-i18n="lazy25">کندتر از ۲۵٪ میانگین</option><option value="50" data-i18n="lazy50">کندتر از ۵۰٪ میانگین</option></select></div>
+      <div class="srow"><label for="setLazy" data-i18n="lazyThresh">آستانه‌ی کشتن اتصال</label><select id="setLazy"><option value="10" data-i18n="lazy10">کندتر از ۱۰٪ میانگین</option><option value="25" data-i18n="lazy25">کندتر از ۲۵٪ میانگین</option><option value="50" data-i18n="lazy50">کندتر از ۵۰٪ میانگین</option></select></div>
       <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="revive">احیای خودکار لینک مرده</b><span class="feat-desc"><span data-i18n="reviveDesc">با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک"></button></div></div>
       <div class="srow"><label for="setProxy" data-i18n="proxy">پروکسی</label><select id="setProxy"><option value="system" data-i18n="proxySys">پروکسی سیستم</option><option value="none" data-i18n="proxyNone">بدون پروکسی</option><option value="socks5">SOCKS5 دستی</option><option value="http">HTTP دستی</option></select></div>
       <div class="srow"><label for="setProxyAddr" data-i18n="proxyAddr">آدرس پروکسی دستی</label><input class="ltr path" id="setProxyAddr" type="text" placeholder="127.0.0.1:1080"/></div>
@@ -716,18 +747,18 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <div class="srow"><label for="setSubLang" data-i18n="subLang">زبان زیرنویس</label><select id="setSubLang"><option value="fa" selected data-i18n="langFa">فارسی</option><option value="en" data-i18n="langEn">انگلیسی</option><option value="all" data-i18n="langAll">همه‌ی زبان‌ها</option></select></div>
       <div class="srow"><span class="slabel" data-i18n="embedSub">چسباندن زیرنویس داخل فایل</span><button class="toggle" type="button" data-toggle data-set="video_embed_subs" aria-label="چسباندن زیرنویس"></button></div>
       <div class="srow"><label for="setPort" data-i18n="torPort">پورت ورودی تورنت</label><input class="num" id="setPort" type="number" value="6881"/></div>
-      <div class="srow"><label for="setUpCap" data-i18n="upCap">سقف سرعت آپلود</label><input class="num" id="setUpCap" type="number" value="512"/><span class="unit"><span class="mono">KB/s</span></span></div>
+      <div class="srow"><label for="setUpCap" data-i18n="upCap">سقف سرعت آپلود</label><input class="num" id="setUpCap" type="number" value="0"/><span class="unit"><span class="mono">KB/s</span></span></div>
       <div class="srow"><span class="slabel" data-i18n="seedAfter">سید کردن بعد از اتمام</span><button class="toggle" type="button" data-toggle data-set="seed_after" aria-label="سید کردن"></button></div>
       <div class="srow"><label class="mix" for="setDht"><span data-i18n="dhtNet">شبکه‌ی</span><span class="mono">DHT</span></label><select id="setDht"><option value="true" selected data-i18n="onW">روشن</option><option value="false" data-i18n="offW">خاموش</option></select></div>
     </div></section>
 
     <section class="set-sec" data-sec="features"><div class="bento"><div class="bento-num">04</div><h2 data-i18n="secFeatures">قابلیت‌ها</h2><div class="sub">Bento · Mono</div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-gauge"/></svg></span><div class="feat-info"><b data-i18n="fLazy">قاتل اتصال‌های تنبل</b><span class="feat-desc"><span data-i18n="lazyDesc">اتصال کند یا گیرکرده خودکار جایگزین می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="lazy_kill" aria-label="قاتل اتصال‌های تنبل"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-link"/></svg></span><div class="feat-info"><b data-i18n="fMulti">دانلود چندمنبعی</b><span class="feat-desc"><span data-i18n="multiSrcDesc">یک فایل از چند منبع هم‌زمان</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="multi_source" aria-label="دانلود چندمنبعی"></button></div></div>
+      
+      
       <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-archive"/></svg></span><div class="feat-info"><b data-i18n="fZip">دانلود انتخابی از داخل ZIP</b><span class="feat-desc"><span data-i18n="wOnlyNeeded">فقط فایل لازم، نه کل</span></span></div><div class="zip-list"><div class="zipfile"><span data-i18n="zipEmpty">هنوز زیپی انتخاب نشده — لینک زیپ را وارد کنید و «انتخاب فایل‌ها» را بزنید؛ فهرست فایل‌های داخلش اینجا می‌آید</span></div></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-refresh"/></svg></span><div class="feat-info"><b data-i18n="fRevive">احیای لینک مرده</b><span class="feat-desc"><span data-i18n="reviveDesc">با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="revive_auto" aria-label="احیای لینک مرده"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono ssd-buf-val">4 MB</span><span>·</span><span data-i18n="ssdDesc">نوشتن دسته‌ای برای عمر بیشتر دیسک</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
-      <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-copy"/></svg></span><div class="feat-info"><b data-i18n="fDup">تشخیص فایل تکراری</b><span class="feat-desc"><span class="mono">SHA-256</span><span>·</span><span data-i18n="dupDesc">فایل کامل‌شده با هش مقایسه می‌شود</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="dedupe" aria-label="تشخیص تکراری"></button></div></div>
+      
+      
+      
     </div></section>
 
     <section class="set-sec" data-sec="system"><div class="bento"><div class="bento-num">05</div><h2 data-i18n="secSystem">سیستم</h2><div class="sub" data-i18n="subSystem">SSD، اعلان و اجرا</div>
@@ -741,13 +772,14 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       </span><span class="unit" id="accentName">قرمز ایرانی</span></div>
       <div class="feat-row feat-foot"><span class="feat-ic"><svg class="ic"><use href="#i-shield"/></svg></span><div class="feat-info"><b><span data-i18n="fSsd">محافظ</span> <span class="mono">SSD</span></b><span class="feat-desc"><span data-i18n="wBuffer">بافر</span><span class="mono ssd-buf-val">4 MB</span><span>·</span><span data-i18n="ssdDesc">نوشتن دسته‌ای برای عمر بیشتر دیسک</span></span></div><div class="feat-side"><span class="toggle-state on" data-state>روشن</span><button class="toggle on" type="button" data-toggle data-set="ssd_mode" aria-label="محافظ SSD"></button></div></div>
       <div class="srow"><label for="setBuffer" data-i18n="bufSize">حجم بافر نوشتن</label><select id="setBuffer"><option value="1">1 MB</option><option value="4" selected>4 MB</option><option value="16">16 MB</option><option value="64">64 MB</option></select></div>
+      <div class="srow"><span class="slabel" data-i18n="liteMode">حالت سبک (بدون انیمیشن — برای گرافیک ضعیف)</span><button class="toggle" type="button" id="liteToggle" aria-label="حالت سبک"></button></div>
       <div class="srow"><span class="slabel" data-i18n="clipMonitor">مانیتور کلیپ‌بورد</span><button class="toggle" type="button" data-toggle data-set="clipboard_watch" aria-label="کلیپ‌بورد"></button></div>
       <div class="srow"><span class="slabel" data-i18n="notifyDone">اعلان پایان دانلود</span><button class="toggle on" type="button" data-toggle data-set="notify_done" aria-label="اعلان"></button></div>
       <div class="srow"><span class="slabel" data-i18n="soundDone">صدای پایان دانلود</span><button class="toggle" type="button" data-toggle data-set="sound_done" aria-label="صدا"></button></div>
       <div class="srow"><label for="setLang" data-i18n="appLang">زبان برنامه</label><select id="setLang"><option value="fa" selected>فارسی</option><option value="en">English</option></select></div>
     </div></section>
 
-    <div class="set-foot"><button class="mini-btn" type="button" id="resetBtn"><span id="resetBtnLabel" data-i18n="resetAll">بازنشانی همه‌ی تنظیمات</span></button><button class="mini-btn" type="button" id="exportBtn"><span id="exportBtnLabel" data-i18n="exportSet">خروجی گرفتن از تنظیمات</span></button><button class="mini-btn" type="button" id="tsOpenBtn"><span data-i18n="tsBtn">تست اتصال</span></button><span class="ver mono">RDM v2.5.0</span></div>
+    <div class="set-foot"><button class="mini-btn" type="button" id="resetBtn"><span id="resetBtnLabel" data-i18n="resetAll">بازنشانی همه‌ی تنظیمات</span></button><button class="mini-btn" type="button" id="exportBtn"><span id="exportBtnLabel" data-i18n="exportSet">خروجی گرفتن از تنظیمات</span></button><button class="mini-btn" type="button" id="tsOpenBtn"><span data-i18n="tsBtn">تست اتصال</span></button><span class="ver mono">RDM v2.6.0</span></div>
   </div>
 </div>
 
@@ -807,8 +839,8 @@ requestAnimationFrame(function(){document.documentElement.classList.add('rdm-rea
 var html=document.documentElement;
 var LANG='fa';
 var FA={of:'از',speed:'سرعت',left:'مونده',conns:'اتصال‌ها',avg:'میانگین',pieces:'قطعه',pDone:'کامل',pActive:'در حال دانلود',pQueue:'در صف',onW:'روشن',offW:'خاموش',onlyThis:'فقط این',queued:'تو صف دانلود',maxConc:'تعداد دانلود هم‌زمان',optDefault3:'پیش‌فرض (۳ تا)',pauseW:'توقف',resume:'ادامه',downloading:'در حال دانلود',pausedW:'متوقف',completed:'کامل‌شده',added:'دانلود اضافه شد',deleted:'دانلود حذف شد',copied:'لینک کپی شد',folderOpened:'پوشه‌ی دانلود باز شد',verifying:'در حال بررسی فایل…',verified:'سلامت فایل تأیید شد',resetDone:'تنظیمات بازنشانی شد',exported:'فایل تنظیمات دانلود شد',clipEmpty:'لینکی تو کلیپ‌بورد نیست',clipLoaded:'لینک از کلیپ‌بورد خوانده شد',folderPicked:'پوشه انتخاب شد',errW:'خطا',zipLoaded:'فهرست فایل‌های زیپ بارگذاری شد',zipWhole:'دانلود کامل زیپ',reviveTitle:'منبع‌های جایگزین',reviveNone:'منبع جایگزینی پیدا نشد',reviveUse:'دانلود از این',revivedStarted:'دانلود از منبع جایگزین شروع شد',clipQ:'این لینک رو دانلود کنیم؟',dismiss:'رد کردن',zipQ:'این فایل زیپ است — چطور دانلود شود؟',zipPick:'انتخاب فایل‌ها',opt10:'۱۰ بار',opt20:'۲۰ بار',multiSrcDesc:'یک فایل از چند منبع هم‌زمان',lazyDesc:'اتصال کند یا گیرکرده خودکار جایگزین می‌شود',reviveDesc:'با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد',ssdDesc:'نوشتن دسته‌ای برای عمر بیشتر دیسک',dupDesc:'فایل کامل‌شده با هش مقایسه می‌شود',proxyAddr:'آدرس پروکسی دستی',proxyBypass:'بدون پروکسی برای',clearW:'پاک کردن',dErrRaw:'خطای فنی',doneNotif:'دانلود کامل شد'};
-var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:'Session peak',volToday:'Session volume',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',maxConc:'Simultaneous downloads',optDefault3:'Default (3)',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',opt10:'10 times',opt20:'20 times',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',multiSrcDesc:'One file from several sources at once',lazyKiller:'Slow-connection killer',lazyDesc:'A slow or stuck connection is replaced automatically',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',reviveDesc:'On failure, looks for a replacement copy',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',proxyAddr:'Manual proxy address',proxyBypass:'No proxy for',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',fMulti:'Multi-source download',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipEmpty:'No archive picked yet — paste a ZIP link and choose “Pick files”; its contents will appear here',
-tsBtn:'Connection test',tsTitle:'Connection troubleshooter',tsHint:'The link is probed through several routes (direct, system proxy, manual proxy); copy the result and send it back for debugging.',tsRun:'Run test',tsCopy:'Copy result',tsTesting:'Testing…',tsNeedUrl:'Enter a URL first',tsNoResult:'No result',freshBtn:'Fresh link',freshLbl:'Fresh link for the same file',freshApply:'Verify & replace',freshHint:'The new link’s size and validators are compared with the partial file; if they differ, nothing changes.',freshDone:'Fresh link saved — resume continues from the same bytes',fRevive:'Dead-link revival',fSsd:'SSD guard',wBuffer:'Buffer',ssdDesc:'Batched writes for a longer disk life',fDup:'Duplicate file detection',dupDesc:'A finished file is compared by hash',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',clipMonitor:'Clipboard monitor',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole ZIP',zipPick:'Pick files',zipQ:'This is a ZIP file — how should it download?',clipQ:'Download this link?',dismiss:'Dismiss',clearW:'Clear',dErrRaw:'Technical error',doneNotif:'Download complete'};
+var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:'Session peak',volToday:'Total downloaded',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',maxConc:'Simultaneous downloads',optDefault3:'Default (3)',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',opt3:'3 times',opt5:'5 times',opt10:'10 times',opt20:'20 times',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',multiSrcDesc:'One file from several sources at once',lazyKiller:'Slow-connection killer',lazyDesc:'A slow or stuck connection is replaced automatically',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',reviveDesc:'On failure, looks for a replacement copy',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',proxyAddr:'Manual proxy address',proxyBypass:'No proxy for',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',fMulti:'Multi-source download',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipEmpty:'No archive picked yet — paste a ZIP link and choose “Pick files”; its contents will appear here',
+tsBtn:'Connection test',fQueued:'Queued',fPaused:'Paused',fError:'Failed',searchListPh:'Search downloads…',retryBtn:'Retry',delConfirmQ:'Delete this download?',delYes:'Delete',delNo:'Cancel',bulkResume:'Resume all',bulkPause:'Pause all',bulkDelete:'Delete selected',bulkClear:'Clear selection',liteMode:'Lite mode (no animations — for weak GPUs)',selCount:' selected',ctxCopy:'Copy link',ctxFolder:'Open folder',ctxDetails:'Details',tsTitle:'Connection troubleshooter',tsHint:'The link is probed through several routes (direct, system proxy, manual proxy); copy the result and send it back for debugging.',tsRun:'Run test',tsCopy:'Copy result',tsTesting:'Testing…',tsNeedUrl:'Enter a URL first',tsNoResult:'No result',freshBtn:'Fresh link',freshLbl:'Fresh link for the same file',freshApply:'Verify & replace',freshHint:'The new link’s size and validators are compared with the partial file; if they differ, nothing changes.',freshDone:'Fresh link saved — resume continues from the same bytes',fRevive:'Dead-link revival',fSsd:'SSD guard',wBuffer:'Buffer',ssdDesc:'Batched writes for a longer disk life',fDup:'Duplicate file detection',dupDesc:'A finished file is compared by hash',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',clipMonitor:'Clipboard monitor',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole ZIP',zipPick:'Pick files',zipQ:'This is a ZIP file — how should it download?',clipQ:'Download this link?',dismiss:'Dismiss',clearW:'Clear',dErrRaw:'Technical error',doneNotif:'Download complete'};
 function t(k){return (LANG==='en'?EN[k]:FA[k])||EN[k]||k;}
 function faNum(n){return String(n).replace(/[0-9]/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[+d];});}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
@@ -897,7 +929,7 @@ function toVM(s){
   total:s.total,downloaded:s.downloaded,pct:s.pct,speed:s.speed_bps,eta:s.eta_secs,
   conns:s.kind==='torrent'?(s.peers||0):s.connections,
   parent:(s.parent==null?null:s.parent),entry:s.entry||null,peers:s.peers||0,
-  uiState:s.state==='done'?'done':'active',
+  uiState:s.state==='done'?'done':'active',fstate:s.state==='done'?'done':(s.state==='error'?'error':(s.state==='queued'?'queued':(s.state==='paused'?'paused':'downloading'))),
   paused:s.state==='paused'||s.state==='error'||s.state==='queued',
   isError:s.state==='error',
   errRaw:s.error_raw||null,
@@ -905,6 +937,48 @@ function toVM(s){
   url:s.url,dir:s.dir,path:s.path,segments:s.segments||[]};
 }
 var dlList=document.getElementById('dlList'),curFilter='all',curDetailId=-1;
+/* ---------- v2.6: selection, bulk actions, search, context menu,
+   delete confirmation, lite mode ---------- */
+var SEL=new Set(),QUERY='';
+var bulkBar=document.getElementById('bulkBar');
+function syncBulk(){bulkBar.hidden=SEL.size===0;document.getElementById('bulkCount').textContent=faNum(SEL.size)+t('selCount');}
+document.getElementById('bulkClear').addEventListener('click',function(){SEL.clear();syncBulk();renderDownloads();});
+document.getElementById('bulkPause').addEventListener('click',function(){SEL.forEach(function(id){invoke('pause_task',{id:id}).catch(function(){});});setTimeout(refresh,350);});
+document.getElementById('bulkResume').addEventListener('click',function(){SEL.forEach(function(id){invoke('resume_task',{id:id}).catch(function(){});});setTimeout(refresh,350);});
+document.getElementById('bulkDelete').addEventListener('click',function(){askDelete(Array.from(SEL));});
+document.getElementById('listSearch').addEventListener('input',function(e){QUERY=e.target.value.trim().toLowerCase();renderDownloads();});
+var delCard=document.getElementById('delCard'),delPending=[];
+function askDelete(ids){if(!ids.length)return;delPending=ids.slice();var names=ids.map(function(id){var d=VMAP[id];return d?d.name:'#'+id;});document.getElementById('delName').textContent=names.join(' · ');delCard.hidden=false;delCard.scrollIntoView({behavior:'smooth',block:'center'});}
+document.getElementById('delNo').addEventListener('click',function(){delCard.hidden=true;delPending=[];});
+document.getElementById('delYes').addEventListener('click',function(){var ids=delPending;delPending=[];delCard.hidden=true;ids.forEach(function(id){SEL.delete(id);if(curDetailId===id){curDetailId=-1;showView('main');}invoke('remove_task',{id:id}).catch(function(){});});syncBulk();lastSig='__none__';setTimeout(refresh,300);toast(t('deleted'));});
+var ctxMenu=document.getElementById('ctxMenu'),ctxId=-1;
+function hideCtx(){ctxMenu.hidden=true;ctxId=-1;}
+document.addEventListener('click',function(e){if(!ctxMenu.hidden&&!ctxMenu.contains(e.target))hideCtx();});
+dlList.addEventListener('contextmenu',function(e){
+ var card=e.target.closest('.dl');if(!card)return;e.preventDefault();
+ var id=+card.getAttribute('data-id'),d=VMAP[id];if(!d)return;ctxId=id;
+ var items='';
+ if(d.fstate==='error')items+='<button type="button" data-ctx="retry">'+t('retryBtn')+'</button>';
+ else if(d.uiState!=='done')items+='<button type="button" data-ctx="pause">'+(d.paused?t('resume'):t('pauseW'))+'</button>';
+ items+='<button type="button" data-ctx="copy">'+t('ctxCopy')+'</button><button type="button" data-ctx="folder">'+t('ctxFolder')+'</button><button type="button" data-ctx="open">'+t('ctxDetails')+'</button><button type="button" data-ctx="del">'+t('delDownload')+'</button>';
+ ctxMenu.innerHTML=items;ctxMenu.hidden=false;
+ ctxMenu.style.left=Math.min(e.clientX,innerWidth-200)+'px';ctxMenu.style.top=Math.min(e.clientY,innerHeight-240)+'px';
+});
+ctxMenu.addEventListener('click',function(e){
+ var b=e.target.closest('[data-ctx]');if(!b||ctxId<0)return;var id=ctxId,act=b.getAttribute('data-ctx'),d=VMAP[id];hideCtx();if(!d)return;
+ if(act==='pause')togglePause(id);
+ else if(act==='retry')invoke('resume_task',{id:id}).then(function(){refresh();}).catch(function(){});
+ else if(act==='copy'){if(HAS_TAURI)invoke('copy_text',{text:d.url}).then(function(){toast(t('copied'));}).catch(function(){});else if(navigator.clipboard)navigator.clipboard.writeText(d.url);}
+ else if(act==='folder')invoke('open_folder',{path:d.path||d.dir}).catch(function(){});
+ else if(act==='open')openDetail(id);
+ else if(act==='del')askDelete([id]);
+});
+/* lite mode: a front-end-only preference (localStorage), so the
+   backend settings surface stays byte-identical */
+var liteToggle=document.getElementById('liteToggle');
+function applyLite(on){html.classList.toggle('lite',!!on);liteToggle.classList.toggle('on',!!on);try{localStorage.setItem('rdm_lite',on?'1':'0');}catch(e){}}
+liteToggle.addEventListener('click',function(){applyLite(!html.classList.contains('lite'));});
+try{if(localStorage.getItem('rdm_lite')==='1')applyLite(true);}catch(e){}
 function badgeHTML(b){var txt=b.t||(LANG==='en'?b.en:b.fa);return '<span class="badge'+(b.gray?' gray':'')+'">'+esc(txt)+'</span>';}
 function cardHTML(d){
  var meta=d.meta[LANG];
@@ -914,12 +988,12 @@ function cardHTML(d){
    actions='<button class="icon-btn" type="button" data-act="folder" aria-label="folder"><svg class="ic"><use href="#i-folder"/></svg></button><button class="icon-btn" type="button" data-act="open" aria-label="details"><svg class="ic"><use href="#i-chev"/></svg></button>';
    stats='<span><span class="mono">100%</span><span>·</span><span class="mono">'+humanBytes(d.total)+'</span></span>';
  }else{
-   actions='<button class="icon-btn pause-btn'+(d.paused?' paused':'')+'" type="button" data-act="pause" aria-label="pause"><svg class="ic ic-pause"><use href="#i-pause"/></svg><svg class="ic ic-play"><use href="#i-play"/></svg></button><button class="icon-btn" type="button" data-act="del" aria-label="delete"><svg class="ic"><use href="#i-x"/></svg></button><button class="icon-btn" type="button" data-act="open" aria-label="details"><svg class="ic"><use href="#i-chev"/></svg></button>';
+   actions=(d.fstate==='error'?'<button class="mini-btn" type="button" data-act="retry">'+t('retryBtn')+'</button>':'<button class="icon-btn pause-btn'+(d.paused?' paused':'')+'" type="button" data-act="pause" aria-label="pause"><svg class="ic ic-pause"><use href="#i-pause"/></svg><svg class="ic ic-play"><use href="#i-play"/></svg></button>')+'<button class="icon-btn" type="button" data-act="del" aria-label="delete"><svg class="ic"><use href="#i-x"/></svg></button><button class="icon-btn" type="button" data-act="open" aria-label="details"><svg class="ic"><use href="#i-chev"/></svg></button>';
    /* pct < 0 = size unknown (server never sent a length): show —
       instead of a fake percentage (v2.4.3) */
    stats='<span><span class="mono pct">'+(d.pct<0?'—':Math.floor(d.pct)+'%')+'</span><span>'+t('of')+'</span><span class="mono">'+(d.total>0?humanBytes(d.total):'…')+'</span></span><span><span>'+t('speed')+'</span><span class="mono spd spd-live">'+humanBps(d.paused?0:d.speed)+'</span></span><span><span>'+t('left')+'</span><span class="mono eta">'+fmtEta(d.eta)+'</span></span>'+(d.conns?'<span><span>'+t('conns')+'</span><span class="mono">'+d.conns+'</span></span>':'');
  }
- return '<article class="dl'+(d.isChild?' child':'')+'" data-state="'+d.uiState+'" data-id="'+d.id+'"><div class="dl-top"><span class="ftype">'+esc(d.ext)+'</span><div class="dl-main"><div class="dl-name">'+esc(d.name)+'</div><div class="dl-meta"><span>'+esc(meta)+'</span>'+badges+'</div></div><div class="dl-actions">'+actions+'</div></div><div class="bar"><i class="fill" style="width:'+Math.max(0,d.pct)+'%'+(d.paused?';opacity:.35':'')+'"></i></div><div class="dl-nums">'+stats+'</div></article>';
+ return '<article class="dl'+(d.isChild?' child':'')+(d.fstate==='error'?' err':'')+'" data-state="'+d.uiState+'" data-id="'+d.id+'"><div class="dl-top"><input type="checkbox" class="sel-box" data-sel="'+d.id+'"'+(SEL.has(d.id)?' checked':'')+' aria-label="select"><span class="ftype">'+esc(d.ext)+'</span><div class="dl-main"><div class="dl-name">'+esc(d.name)+'</div><div class="dl-meta"><span>'+esc(meta)+'</span>'+badges+'</div></div><div class="dl-actions">'+actions+'</div></div><div class="bar"><i class="fill" style="width:'+Math.max(0,d.pct)+'%'+(d.paused?';opacity:.35':'')+'"></i></div><div class="dl-nums">'+stats+'</div></article>';
 }
 function recount(){
  /* v2.4.3: "downloading" counts only tasks actually running —
@@ -927,6 +1001,9 @@ function recount(){
     anything not Done was called "active". */
  var a=VMS.filter(function(d){return d.raw.state==='running';}).length,dn=VMS.filter(function(d){return d.uiState==='done';}).length;
  document.getElementById('cntAll').textContent=VMS.length;document.getElementById('cntActive').textContent=a;document.getElementById('cntDone').textContent=dn;
+ document.getElementById('cntQueued').textContent=VMS.filter(function(d){return d.fstate==='queued';}).length;
+ document.getElementById('cntPaused').textContent=VMS.filter(function(d){return d.fstate==='paused';}).length;
+ document.getElementById('cntError').textContent=VMS.filter(function(d){return d.fstate==='error';}).length;
  document.getElementById('dlSub').textContent=LANG==='en'?(VMS.length+' files · '+a+' downloading'):(faNum(VMS.length)+' فایل · '+faNum(a)+' تا در حال دانلود');
 }
 var collapsedGroups={};
@@ -939,7 +1016,7 @@ function renderDownloads(){
   else tops.push(d);
  });
  function groupHTML(key,label){
-  var list=tops.filter(function(d){return d.uiState===key;});
+  var list=tops.filter(function(d){return d.fstate===key&&(!QUERY||(d.name+' '+d.url).toLowerCase().indexOf(QUERY)>-1);});
   if(!list.length)return '';
   if(curFilter!=='all'&&curFilter!==key)return '';
   var closed=!!collapsedGroups[key];
@@ -950,7 +1027,7 @@ function renderDownloads(){
   });
   return out;
  }
- var out=groupHTML('active',t('downloading'))+groupHTML('done',t('completed'));
+ var out=groupHTML('error',t('fError'))+groupHTML('downloading',t('downloading'))+groupHTML('queued',t('fQueued'))+groupHTML('paused',t('fPaused'))+groupHTML('done',t('completed'));
  dlList.innerHTML=out;rdmAfterRender();
  document.getElementById('emptyNote').classList.toggle('show',out==='');
  recount();
@@ -971,13 +1048,16 @@ function togglePause(id){var d=VMAP[id];if(!d||d.uiState!=='active')return;
  if(curDetailId===id){d.paused=!d.paused;syncDetailPause();}
 }
 dlList.addEventListener('click',function(e){
+ var sb=e.target.closest('[data-sel]');
+ if(sb){var sid=+sb.getAttribute('data-sel');if(sb.checked)SEL.add(sid);else SEL.delete(sid);syncBulk();e.stopPropagation();return;}
  var gh=e.target.closest('[data-group]');
  if(gh){var g=gh.getAttribute('data-group');collapsedGroups[g]=!collapsedGroups[g];renderDownloads();return;}
  var card=e.target.closest('.dl');if(!card)return;var id=+card.getAttribute('data-id');
  var btn=e.target.closest('[data-act]');
  if(btn){e.stopPropagation();var act=btn.getAttribute('data-act');
    if(act==='pause')togglePause(id);
-   else if(act==='del'){invoke('remove_task',{id:id}).then(function(){if(curDetailId===id)curDetailId=-1;lastSig='__none__';refresh();toast(t('deleted'));});}
+   else if(act==='retry'){invoke('resume_task',{id:id}).then(function(){refresh();}).catch(function(){});}
+   else if(act==='del'){askDelete([id]);}
    else if(act==='folder'){var d=VMAP[id];if(d)invoke('open_folder',{path:d.path||d.dir}).then(function(){toast(t('folderOpened'));}).catch(function(){});}
    else if(act==='open')openDetail(id);
    return;}
@@ -1104,7 +1184,6 @@ function showView(v){mainView.hidden=v!=='main';settingsView.hidden=v!=='setting
 function showDownloads(){curDetailId=-1;showView('main');}
 function showSettings(sec){curDetailId=-1;showView('settings');if(sec)activateSec(sec);}
 settingsBtn.addEventListener('click',function(){showSettings();});
-document.getElementById('topSettingsBtn').addEventListener('click',function(){showSettings();});
 navSettings.addEventListener('click',function(){showSettings();});
 navDownloads.addEventListener('click',showDownloads);
 document.getElementById('backBtn').addEventListener('click',showDownloads);
@@ -1217,7 +1296,7 @@ if(reviveBox)reviveBox.addEventListener('click',function(e){
  var b=e.target.closest('[data-revive]');if(!b)return;var d=VMAP[curDetailId];if(!d)return;
  invoke('start_revived',{url:d.url,candidate:b.getAttribute('data-revive')}).then(function(){toast(t('revivedStarted'));showDownloads();lastSig='__none__';refresh();}).catch(function(err){toast(String(err));});
 });
-document.getElementById('dDelete').addEventListener('click',function(){if(curDetailId<0)return;var id=curDetailId;curDetailId=-1;invoke('remove_task',{id:id}).then(function(){renderDownloads();showView('main');lastSig='__none__';refresh();toast(t('deleted'));});});
+document.getElementById('dDelete').addEventListener('click',function(){if(curDetailId<0)return;askDelete([curDetailId]);});
 /* ——— settings ——— */
 var navBtns=document.querySelectorAll('.set-nav button'),secs=document.querySelectorAll('.set-sec');
 var curSec='general';
@@ -1328,6 +1407,7 @@ function updateSpeedCard(){
  if(total>peakSession)peakSession=total;
  rdmTween(big,total/1048576);document.getElementById('speedCard').classList.toggle('live',total>0);
  statusSpeedEl.textContent=humanBps(total);
+ html.classList.toggle('anim-live',total>0);
  connEl.textContent=String(conns);
  if(statVals.length>=3){statVals[0].textContent=humanBps(peakSession);statVals[1].textContent=humanBytes(vol);}
  hist.push(total/1048576);if(hist.length>60)hist.shift();drawChart();
