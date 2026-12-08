@@ -92,6 +92,27 @@ impl Drop for Harness {
     }
 }
 
+
+/// Spawn the harness interpreter portably: on Windows the binary
+/// is `python` (setup-python) — a bare `python3` there resolves to
+/// the Microsoft Store stub, which exits without running anything
+/// (this is what the first windows-latest CI test run caught).
+fn python3_command() -> std::process::Command {
+    for cand in ["python3", "python"] {
+        let ok = std::process::Command::new(cand)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return std::process::Command::new(cand);
+        }
+    }
+    std::process::Command::new("python3")
+}
+
 fn start_server(tag: &str) -> Harness {
     for v in [
         "http_proxy",
@@ -106,7 +127,7 @@ fn start_server(tag: &str) -> Harness {
     let dir = std::env::temp_dir().join(format!("rdm-audit-{}-{}", tag, std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let mut child = std::process::Command::new("python3")
+    let mut child = python3_command()
         .arg("-c")
         .arg(SERVER_PY)
         .stdout(std::process::Stdio::piped())

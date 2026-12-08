@@ -60,6 +60,27 @@ print(srv.server_address[1], flush=True)
 srv.serve_forever()
 "#;
 
+
+/// Spawn the harness interpreter portably: on Windows the binary
+/// is `python` (setup-python) — a bare `python3` there resolves to
+/// the Microsoft Store stub, which exits without running anything
+/// (this is what the first windows-latest CI test run caught).
+fn python3_command() -> std::process::Command {
+    for cand in ["python3", "python"] {
+        let ok = std::process::Command::new(cand)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return std::process::Command::new(cand);
+        }
+    }
+    std::process::Command::new("python3")
+}
+
 fn status_of(task: &Arc<Task>) -> Status {
     task.sync_live();
     *task.state.status.lock().unwrap()
@@ -70,7 +91,7 @@ async fn concurrency_cap_queues_excess_tasks() {
     for v in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"] {
         std::env::remove_var(v);
     }
-    let mut child = std::process::Command::new("python3")
+    let mut child = python3_command()
         .arg("-c")
         .arg(SERVER_PY)
         .stdout(std::process::Stdio::piped())

@@ -163,6 +163,27 @@ struct Harness {
     dir: std::path::PathBuf,
 }
 
+
+/// Spawn the harness interpreter portably: on Windows the binary
+/// is `python` (setup-python) — a bare `python3` there resolves to
+/// the Microsoft Store stub, which exits without running anything
+/// (this is what the first windows-latest CI test run caught).
+fn python3_command() -> std::process::Command {
+    for cand in ["python3", "python"] {
+        let ok = std::process::Command::new(cand)
+            .arg("--version")
+            .stdout(std::process::Stdio::null())
+            .stderr(std::process::Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if ok {
+            return std::process::Command::new(cand);
+        }
+    }
+    python3_command()
+}
+
 fn start_server(tag: &str) -> Harness {
     for v in ["http_proxy", "https_proxy", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "all_proxy"] {
         std::env::remove_var(v);
@@ -172,7 +193,7 @@ fn start_server(tag: &str) -> Harness {
     std::fs::create_dir_all(&dir).unwrap();
     let state = dir.join("mutable-state.txt");
     std::fs::write(&state, "1").unwrap();
-    let mut child = std::process::Command::new("python3")
+    let mut child = python3_command()
         .arg("-c")
         .arg(SERVER_PY)
         .env("MUTABLE_STATE", &state)
