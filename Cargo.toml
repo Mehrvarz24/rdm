@@ -1,6 +1,6 @@
 [package]
 name = "rdm"
-version = "2.4.3"
+version = "2.5.0"
 edition = "2021"
 description = "Fast, light download manager: segmented HTTP, yt-dlp video, torrents"
 

@@ -413,6 +413,39 @@ fn clipboard_text() -> Result<String, String> {
     cb.get_text().map_err(|e| e.to_string())
 }
 
+/// Connection troubleshooter (v2.5): probe a URL through the
+/// direct / system-proxy / manual-proxy matrix and report each
+/// attempt in plain Persian, ready to copy-paste back for support.
+#[tauri::command]
+async fn troubleshoot(
+    state: tauri::State<'_, AppState>,
+    url: String,
+) -> Result<Vec<rdm::engine::ProbeAttempt>, String> {
+    let proxy = {
+        let s = state.settings.lock().unwrap();
+        (
+            s.proxy_mode.clone(),
+            s.proxy_addr.clone(),
+            s.proxy_bypass.clone(),
+        )
+    };
+    Ok(state.manager.engine().troubleshoot(&url, &proxy).await)
+}
+
+/// Fresh link for a partial download (v2.5): validate the new URL
+/// against the task's resume sidecar and swap it in only when it
+/// provably serves the same file.
+#[tauri::command]
+async fn change_task_url(
+    state: tauri::State<'_, AppState>,
+    id: u64,
+    new_url: String,
+) -> Result<TaskSnapshot, String> {
+    let task = find_task(&state, id).ok_or_else(|| "task not found".to_string())?;
+    let swapped = state.manager.change_task_url(&task, &new_url).await?;
+    Ok(snapshot(&swapped))
+}
+
 /// Copy text to the clipboard natively (v2.4.3): the frontend used
 /// `navigator.clipboard`, which the Tauri webview denies without a
 /// permission grant in some configurations, so "copy link" could
@@ -634,6 +667,8 @@ fn main() {
             clipboard_text,
             copy_text,
             export_settings,
+            troubleshoot,
+            change_task_url,
             hash_file,
         ]);
     if let Err(e) = builder.run(tauri::generate_context!()) {

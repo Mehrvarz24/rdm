@@ -529,7 +529,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <button class="icon-pill" id="topSettingsBtn" type="button" aria-label="تنظیمات"><svg class="ic lg"><use href="#i-gear"/></svg></button>
     </div>
   </header>
-  <div class="hero-sub"><span class="dot"></span><b data-i18n="appTag">دانلود منیجر</b><span class="mono">v2.4.3 · Rust · Tauri</span><span class="swatches" role="group" aria-label="Accent color">
+  <div class="hero-sub"><span class="dot"></span><b data-i18n="appTag">دانلود منیجر</b><span class="mono">v2.5.0 · Rust · Tauri</span><span class="swatches" role="group" aria-label="Accent color">
     <button class="sw active" type="button" data-accent-btn="red" style="background:#CC3333" aria-label="قرمز ایرانی"></button>
     <button class="sw" type="button" data-accent-btn="sea" style="background:#006994" aria-label="آبی دریا"></button>
     <button class="sw" type="button" data-accent-btn="harbor" style="background:#1F6F8B" aria-label="آبی بندر"></button>
@@ -564,6 +564,16 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
         <button class="btn-add" type="button" id="zipWholeBtn" style="min-height:40px"><span data-i18n="zipWhole">دانلود کامل زیپ</span></button>
         <button class="pill-btn" type="button" id="zipPickBtn"><span data-i18n="zipPick">انتخاب فایل‌ها</span></button>
         <button class="icon-btn" type="button" id="zipChoiceX" aria-label="بستن"><svg class="ic"><use href="#i-x"/></svg></button>
+      </span>
+    </div>
+    <div class="prompt-card" id="tsCard" hidden>
+      <span class="q" data-i18n="tsTitle">تست اتصال</span>
+      <span class="hint" data-i18n="tsHint">لینک از چند مسیر (مستقیم، پراکسی سیستم، پراکسی دستی) امتحان می‌شود؛ نتیجه را می‌توانید کپی کنید و بفرستید.</span>
+      <span style="display:flex;gap:8px;width:100%"><input type="text" id="tsUrl" dir="ltr" style="flex:1" placeholder="https://…"><button class="btn-add" type="button" id="tsRun" style="min-height:40px"><span data-i18n="tsRun">شروع تست</span></button></span>
+      <div id="tsResults" style="width:100%"></div>
+      <span class="acts">
+        <button class="pill-btn" type="button" id="tsCopy"><span data-i18n="tsCopy">کپی نتیجه</span></button>
+        <button class="icon-btn" type="button" id="tsClose" aria-label="بستن"><svg class="ic"><use href="#i-x"/></svg></button>
       </span>
     </div>
 
@@ -652,7 +662,14 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <div class="detail-actions">
         <button class="act-btn primary" type="button" id="dPause"><svg class="ic" id="dPauseIc"><use href="#i-pause" id="dPauseUse"/></svg><span id="dPauseLbl">توقف</span></button>
         <button class="act-btn" type="button" id="dVerify"><svg class="ic"><use href="#i-shield"/></svg><span data-i18n="verify">بررسی سلامت فایل</span></button>
+        <button class="act-btn" type="button" id="dTrouble"><svg class="ic"><use href="#i-gauge"/></svg><span data-i18n="tsBtn">تست اتصال</span></button>
+        <button class="act-btn" type="button" id="dFresh"><svg class="ic"><use href="#i-link"/></svg><span data-i18n="freshBtn">لینک تازه</span></button>
         <button class="act-btn danger" type="button" id="dDelete"><svg class="ic"><use href="#i-trash"/></svg><span data-i18n="delDownload">حذف دانلود</span></button>
+      </div>
+      <div id="freshBox" hidden>
+        <div class="drow"><span class="lbl" data-i18n="freshLbl">لینک تازه‌ی همان فایل</span></div>
+        <div style="display:flex;gap:8px;margin-top:6px"><input type="text" id="freshUrl" dir="ltr" style="flex:1" placeholder="https://…"><button class="mini-btn" type="button" id="freshApply"><span data-i18n="freshApply">بررسی و جایگزینی</span></button></div>
+        <p class="hint" data-i18n="freshHint">حجم و مشخصات فایل لینک تازه با فایل نیمه‌کاره مقایسه می‌شود؛ اگر یکی نباشند، چیزی عوض نمی‌شود.</p>
       </div>
     <div id="reviveBox" hidden></div>
     </section>
@@ -730,7 +747,7 @@ html[data-theme="dark"] .bottom-nav button.active{background:transparent}
       <div class="srow"><label for="setLang" data-i18n="appLang">زبان برنامه</label><select id="setLang"><option value="fa" selected>فارسی</option><option value="en">English</option></select></div>
     </div></section>
 
-    <div class="set-foot"><button class="mini-btn" type="button" id="resetBtn"><span id="resetBtnLabel" data-i18n="resetAll">بازنشانی همه‌ی تنظیمات</span></button><button class="mini-btn" type="button" id="exportBtn"><span id="exportBtnLabel" data-i18n="exportSet">خروجی گرفتن از تنظیمات</span></button><span class="ver mono">RDM v2.4.3</span></div>
+    <div class="set-foot"><button class="mini-btn" type="button" id="resetBtn"><span id="resetBtnLabel" data-i18n="resetAll">بازنشانی همه‌ی تنظیمات</span></button><button class="mini-btn" type="button" id="exportBtn"><span id="exportBtnLabel" data-i18n="exportSet">خروجی گرفتن از تنظیمات</span></button><button class="mini-btn" type="button" id="tsOpenBtn"><span data-i18n="tsBtn">تست اتصال</span></button><span class="ver mono">RDM v2.5.0</span></div>
   </div>
 </div>
 
@@ -790,7 +807,8 @@ requestAnimationFrame(function(){document.documentElement.classList.add('rdm-rea
 var html=document.documentElement;
 var LANG='fa';
 var FA={of:'از',speed:'سرعت',left:'مونده',conns:'اتصال‌ها',avg:'میانگین',pieces:'قطعه',pDone:'کامل',pActive:'در حال دانلود',pQueue:'در صف',onW:'روشن',offW:'خاموش',onlyThis:'فقط این',queued:'تو صف دانلود',maxConc:'تعداد دانلود هم‌زمان',optDefault3:'پیش‌فرض (۳ تا)',pauseW:'توقف',resume:'ادامه',downloading:'در حال دانلود',pausedW:'متوقف',completed:'کامل‌شده',added:'دانلود اضافه شد',deleted:'دانلود حذف شد',copied:'لینک کپی شد',folderOpened:'پوشه‌ی دانلود باز شد',verifying:'در حال بررسی فایل…',verified:'سلامت فایل تأیید شد',resetDone:'تنظیمات بازنشانی شد',exported:'فایل تنظیمات دانلود شد',clipEmpty:'لینکی تو کلیپ‌بورد نیست',clipLoaded:'لینک از کلیپ‌بورد خوانده شد',folderPicked:'پوشه انتخاب شد',errW:'خطا',zipLoaded:'فهرست فایل‌های زیپ بارگذاری شد',zipWhole:'دانلود کامل زیپ',reviveTitle:'منبع‌های جایگزین',reviveNone:'منبع جایگزینی پیدا نشد',reviveUse:'دانلود از این',revivedStarted:'دانلود از منبع جایگزین شروع شد',clipQ:'این لینک رو دانلود کنیم؟',dismiss:'رد کردن',zipQ:'این فایل زیپ است — چطور دانلود شود؟',zipPick:'انتخاب فایل‌ها',opt10:'۱۰ بار',opt20:'۲۰ بار',multiSrcDesc:'یک فایل از چند منبع هم‌زمان',lazyDesc:'اتصال کند یا گیرکرده خودکار جایگزین می‌شود',reviveDesc:'با خطا خوردن دانلود، دنبال نسخه‌ی جایگزین می‌گردد',ssdDesc:'نوشتن دسته‌ای برای عمر بیشتر دیسک',dupDesc:'فایل کامل‌شده با هش مقایسه می‌شود',proxyAddr:'آدرس پروکسی دستی',proxyBypass:'بدون پروکسی برای',clearW:'پاک کردن',dErrRaw:'خطای فنی',doneNotif:'دانلود کامل شد'};
-var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:'Session peak',volToday:'Session volume',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',maxConc:'Simultaneous downloads',optDefault3:'Default (3)',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',opt10:'10 times',opt20:'20 times',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',multiSrcDesc:'One file from several sources at once',lazyKiller:'Slow-connection killer',lazyDesc:'A slow or stuck connection is replaced automatically',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',reviveDesc:'On failure, looks for a replacement copy',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',proxyAddr:'Manual proxy address',proxyBypass:'No proxy for',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',fMulti:'Multi-source download',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipEmpty:'No archive picked yet — paste a ZIP link and choose “Pick files”; its contents will appear here',fRevive:'Dead-link revival',fSsd:'SSD guard',wBuffer:'Buffer',ssdDesc:'Batched writes for a longer disk life',fDup:'Duplicate file detection',dupDesc:'A finished file is compared by hash',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',clipMonitor:'Clipboard monitor',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole ZIP',zipPick:'Pick files',zipQ:'This is a ZIP file — how should it download?',clipQ:'Download this link?',dismiss:'Dismiss',clearW:'Clear',dErrRaw:'Technical error',doneNotif:'Download complete'};
+var EN={appTag:'Download Manager',pastePh:'Paste a link or magnet…',download:'Download',fromClip:'From clipboard',settings:'Settings',liveSpeed:'Live speed',engineOn:'Engine running',connsNow:'active connections',peakToday:'Session peak',volToday:'Session volume',ramUse:'RAM usage',s60ago:'60s ago',s30ago:'30s ago',now:'Now',piecesTitle:'Current download pieces',pieces:'pieces',pDone:'done',pActive:'downloading',pQueue:'queued',downloads:'Downloads',all:'All',downloading:'Downloading',completed:'Completed',emptyList:'Nothing here',totalSpeed:'Total speed',folderLbl:'Folder:',details:'Download details',dSize:'Total size',dGot:'Downloaded',speed:'Speed',dEta:'Time left',conns:'Connections',dSource:'Source',dFolder:'Save folder',openFolder:'Open folder',dLink:'Link',copyLink:'Copy link',verify:'Verify file integrity',delDownload:'Delete download',searchPh:'Search settings…',secDownload:'Download',secSpeed:'Speed & connection',secMedia:'Video & torrent',secFeatures:'Features',secSystem:'System',subGeneral:'Folder and basic behavior',dlFolder:'Download folder',pickFolder:'Choose folder…',connPerFile:'Connections per file',maxConc:'Simultaneous downloads',optDefault3:'Default (3)',chunkSize:'Chunk size',optAuto:'Automatic (adaptive)',autoRetry:'Auto retry',opt10:'10 times',opt20:'20 times',autoResume:'Auto-resume after startup',dupCheck:'Duplicate check by hash',autoSort:'Auto-sort files into folders',autoRename:'Auto-rename duplicate names',subSpeed:'Speed cap, proxy and mirrors',speedCap:'Download speed cap',zeroInf:'zero means unlimited',multiSrc:'Multi-source download',multiSrcDesc:'One file from several sources at once',lazyKiller:'Slow-connection killer',lazyDesc:'A slow or stuck connection is replaced automatically',lazyThresh:'Kill threshold',lazy10:'Slower than 10% of average',lazy25:'Slower than 25% of average',lazy50:'Slower than 50% of average',revive:'Auto-revive dead links',reviveDesc:'On failure, looks for a replacement copy',proxy:'Proxy',proxyNone:'No proxy',proxySys:'System proxy',proxyAddr:'Manual proxy address',proxyBypass:'No proxy for',vidQuality:'Default video quality',qBest:'Best quality',qAudio:'Audio only (MP3)',subWith:'Download subtitles with video',subLang:'Subtitle language',langFa:'Persian',langEn:'English',langAll:'All languages',embedSub:'Embed subtitles into file',torPort:'Torrent listen port',upCap:'Upload speed cap',seedAfter:'Seed after completion',dhtNet:'Network',onW:'On',offW:'Off',fLazy:'Slow-connection killer',fMulti:'Multi-source download',fZip:'Selective download inside ZIP',wOnlyNeeded:'Only the needed file, not the whole',zipEmpty:'No archive picked yet — paste a ZIP link and choose “Pick files”; its contents will appear here',
+tsBtn:'Connection test',tsTitle:'Connection troubleshooter',tsHint:'The link is probed through several routes (direct, system proxy, manual proxy); copy the result and send it back for debugging.',tsRun:'Run test',tsCopy:'Copy result',tsTesting:'Testing…',tsNeedUrl:'Enter a URL first',tsNoResult:'No result',freshBtn:'Fresh link',freshLbl:'Fresh link for the same file',freshApply:'Verify & replace',freshHint:'The new link’s size and validators are compared with the partial file; if they differ, nothing changes.',freshDone:'Fresh link saved — resume continues from the same bytes',fRevive:'Dead-link revival',fSsd:'SSD guard',wBuffer:'Buffer',ssdDesc:'Batched writes for a longer disk life',fDup:'Duplicate file detection',dupDesc:'A finished file is compared by hash',subSystem:'SSD, notifications and startup',accentLbl:'Accent color',bufSize:'Write buffer size',clipMonitor:'Clipboard monitor',notifyDone:'Download-complete notification',soundDone:'Completion sound',appLang:'App language',resetAll:'Reset all settings',exportSet:'Export settings',of:'of',left:'Left',avg:'Average',onlyThis:'Only this',queued:'Queued',pauseW:'Pause',resume:'Resume',pausedW:'Paused',added:'Download added',deleted:'Download deleted',copied:'Link copied',folderOpened:'Download folder opened',verifying:'Verifying file…',verified:'File integrity verified',resetDone:'Settings reset',exported:'Settings file downloaded',clipEmpty:'No link in clipboard',clipLoaded:'Link loaded from clipboard',folderPicked:'Folder selected',errW:'Error',zipLoaded:'ZIP contents loaded',zipWhole:'Download whole ZIP',zipPick:'Pick files',zipQ:'This is a ZIP file — how should it download?',clipQ:'Download this link?',dismiss:'Dismiss',clearW:'Clear',dErrRaw:'Technical error',doneNotif:'Download complete'};
 function t(k){return (LANG==='en'?EN[k]:FA[k])||EN[k]||k;}
 function faNum(n){return String(n).replace(/[0-9]/g,function(d){return '۰۱۲۳۴۵۶۷۸۹'[+d];});}
 function esc(s){return String(s==null?'':s).replace(/[&<>"']/g,function(c){return {'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c];});}
@@ -816,6 +834,8 @@ function invoke(cmd,args){
   case 'pick_folder': return Promise.resolve(null);
   case 'clipboard_text': return Promise.reject(new Error('no clipboard'));
   case 'hash_file': return Promise.resolve('');
+  case 'troubleshoot': return Promise.resolve([]);
+  case 'change_task_url': return Promise.reject(new Error('browser preview'));
   default: return Promise.resolve(null);
  }
 }
@@ -1112,6 +1132,11 @@ function openDetail(id){var d=VMAP[id];if(!d)return;curDetailId=id;
  dMeta.textContent=d.meta[LANG];
  dSize.textContent=humanBytes(d.total);dSource.textContent=d.meta[LANG];dFolder.textContent=d.dir;dUrl.textContent=d.url;
  dPause.style.display=d.uiState==='done'?'none':'';
+ /* v2.5: fresh link only makes sense for a paused/errored HTTP
+    task (the backend re-validates and refuses otherwise). */
+ var canFresh=d.raw.kind!=='torrent'&&d.raw.kind!=='video'&&(d.raw.state==='paused'||d.raw.state==='error');
+ document.getElementById('dFresh').style.display=canFresh?'':'none';
+ if(!canFresh)freshBox.hidden=true;
  var hr=document.getElementById('dHashRow');if(hr)hr.hidden=true;
  if(reviveBox){reviveBox.hidden=true;reviveBox.innerHTML='';}
  dHist=[0,0];
@@ -1126,6 +1151,43 @@ document.getElementById('dCopy').addEventListener('click',function(){var d=VMAP[
  else if(navigator.clipboard&&navigator.clipboard.writeText){navigator.clipboard.writeText(d.url).then(function(){toast(t('copied'));}).catch(function(){toast(t('errW'));});}
  else toast(t('errW'));});
 document.getElementById('dOpenFolder').addEventListener('click',function(){var d=VMAP[curDetailId];if(!d)return;invoke('open_folder',{path:d.path||d.dir}).then(function(){toast(t('folderOpened'));}).catch(function(){});});
+
+/* ---------- v2.5: connection troubleshooter + fresh link ---------- */
+var tsCard=document.getElementById('tsCard'),tsUrl=document.getElementById('tsUrl'),tsResults=document.getElementById('tsResults'),tsText='';
+function openTs(url){tsCard.hidden=false;if(url)tsUrl.value=url;tsResults.innerHTML='';tsText='';tsCard.scrollIntoView({behavior:'smooth',block:'center'});}
+document.getElementById('tsClose').addEventListener('click',function(){tsCard.hidden=true;});
+document.getElementById('tsOpenBtn').addEventListener('click',function(){openTs('');});
+document.getElementById('dTrouble').addEventListener('click',function(){var d=VMAP[curDetailId];openTs(d?d.url:'');});
+document.getElementById('tsRun').addEventListener('click',function(){
+ var url=tsUrl.value.trim();if(!url){toast(t('tsNeedUrl'));return;}
+ tsResults.innerHTML='<p class="hint">'+t('tsTesting')+'</p>';tsText='';
+ invoke('troubleshoot',{url:url}).then(function(list){
+  if(!list||!list.length){tsResults.innerHTML='<p class="hint">'+t('tsNoResult')+'</p>';return;}
+  var html='',lines=[t('tsTitle')+' — '+url];
+  list.forEach(function(a){
+   var line;
+   if(a.ok){line='✓ '+a.label+' — HTTP '+a.status+(a.total!=null?' · '+humanBytes(a.total):'')+' · '+a.ms+'ms';}
+   else{line='✗ '+a.label+' — '+(a.kind||'')+' · '+a.ms+'ms';}
+   lines.push(line);if(a.detail)lines.push('   '+a.detail);
+   html+='<div class="drow"><span class="val" style="text-align:start">'+esc(line)+'</span></div>'+(a.detail?'<div class="drow"><span class="val mono" style="font-size:10px;opacity:.75;text-align:start;direction:ltr">'+esc(a.detail)+'</span></div>':'');
+  });
+  tsText=lines.join('\n');tsResults.innerHTML=html;
+ }).catch(function(err){tsResults.innerHTML='<p class="hint">'+esc(String(err))+'</p>';});
+});
+document.getElementById('tsCopy').addEventListener('click',function(){
+ if(!tsText){toast(t('tsNoResult'));return;}
+ if(HAS_TAURI){invoke('copy_text',{text:tsText}).then(function(){toast(t('copied'));}).catch(function(){toast(t('errW'));});}
+ else if(navigator.clipboard){navigator.clipboard.writeText(tsText).then(function(){toast(t('copied'));});}
+});
+var freshBox=document.getElementById('freshBox');
+document.getElementById('dFresh').addEventListener('click',function(){freshBox.hidden=!freshBox.hidden;if(!freshBox.hidden)document.getElementById('freshUrl').focus();});
+document.getElementById('freshApply').addEventListener('click',function(){
+ var d=VMAP[curDetailId];if(!d)return;
+ var nu=document.getElementById('freshUrl').value.trim();if(!nu){toast(t('tsNeedUrl'));return;}
+ invoke('change_task_url',{id:d.id,newUrl:nu}).then(function(){
+  toast(t('freshDone'));freshBox.hidden=true;document.getElementById('freshUrl').value='';refresh();
+ }).catch(function(err){toast(String(err));});
+});
 document.getElementById('dVerify').addEventListener('click',function(){
  var d=VMAP[curDetailId];if(!d)return;
  if(!d.isError){

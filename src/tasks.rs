@@ -215,6 +215,34 @@ pub struct Task {
 }
 
 impl Task {
+    /// A copy of this task pointing at a new primary URL (v2.5,
+    /// fresh link): the identity fields are plain values behind
+    /// Arc<Task>, so a URL swap replaces the Arc in the Manager's
+    /// list while sharing all live state (progress, pause flag,
+    /// status) with the original.
+    fn with_url(&self, url: String, mirrors: Vec<String>) -> Arc<Self> {
+        Arc::new(Self {
+            id: self.id,
+            kind: self.kind,
+            url,
+            dir: self.dir.clone(),
+            quality: self.quality.clone(),
+            mirrors,
+            state: self.state.clone(),
+            pause: self.pause.clone(),
+            parent: self.parent,
+            entry: self.entry.clone(),
+            cookie: self.cookie.clone(),
+            referer: self.referer.clone(),
+            torrent_job: Mutex::new(None),
+            live: Mutex::new(None),
+            live_video: Mutex::new(None),
+            removed: self.removed.clone(),
+            running: self.running.clone(),
+            revived: self.revived.clone(),
+        })
+    }
+
     fn new(
         id: u64,
         kind: Kind,
@@ -867,6 +895,73 @@ impl Manager {
             self.run(task.clone());
         }
         self.save_now();
+    }
+
+    /// Fresh link for a partial download (v2.5, IDM-style
+    /// change-URL): validate the candidate URL against the task's
+    /// resume sidecar — same total size, matching ETag /
+    /// Last-Modified when both sides expose them, range support
+    /// required — and only then swap the URL in the sidecar, the
+    /// task record and the mirrors. Any mismatch refuses and leaves
+    /// the partial untouched.
+    pub async fn change_task_url(
+        self: &Arc<Self>,
+        task: &Arc<Task>,
+        new_url: &str,
+    ) -> Result<Arc<Task>, String> {
+        if task.kind != Kind::Http {
+            return Err("لینک تازه فقط برای دانلودهای HTTP است".to_string());
+        }
+        let status = *task.state.status.lock().unwrap();
+        if status != Status::Paused && status != Status::Error {
+            return Err(
+                "لینک تازه فقط برای دانلودِ متوقف‌شده یا خطادار ممکن است".to_string(),
+            );
+        }
+        let path = task
+            .state
+            .path
+            .lock()
+            .unwrap()
+            .clone()
+            .ok_or_else(|| "برای این دانلود فایل نیمه‌کاره‌ای ثبت نشده است".to_string())?;
+        let meta = crate::engine::sidecar_meta(&path)
+            .ok_or_else(|| "فایل ادامهٔ دانلود (sidecar) پیدا نشد".to_string())?;
+        let mut cfg = self.config.lock().unwrap().clone();
+        cfg.cookie = task.cookie.clone();
+        cfg.referer = task.referer.clone();
+        let probe = self
+            .engine
+            .probe_full_cfg(new_url, &cfg)
+            .await
+            .map_err(|e| format!("بررسی لینک تازه ناموفق بود: {}", e))?;
+        crate::engine::check_fresh_link(&meta, &probe)?;
+        crate::engine::sidecar_set_url(&path, new_url)?;
+        // Task record: swap the Arc for one with the new URL; the
+        // old URL drops out of the mirrors, the new one leads.
+        let old_url = task.url.clone();
+        let mut mirrors: Vec<String> = task
+            .mirrors
+            .iter()
+            .filter(|m| m.as_str() != old_url && m.as_str() != new_url)
+            .cloned()
+            .collect();
+        mirrors.insert(0, new_url.to_string());
+        let swapped = task.with_url(new_url.to_string(), mirrors);
+        {
+            let mut tasks = self.tasks.lock().unwrap();
+            if let Some(slot) = tasks.iter_mut().find(|t| t.id == task.id) {
+                *slot = swapped.clone();
+            }
+        }
+        *swapped.state.note.lock().unwrap() =
+            Some("لینک تازه جایگزین شد؛ دانلود از همان بایت‌های قبلی ادامه پیدا می‌کند".to_string());
+        *swapped.state.error.lock().unwrap() = None;
+        if status == Status::Error {
+            *swapped.state.status.lock().unwrap() = Status::Paused;
+        }
+        self.save_now();
+        Ok(swapped)
     }
 
     /// Remove a task. For torrents this stops the librqbit session

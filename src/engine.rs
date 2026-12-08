@@ -831,6 +831,173 @@ pub fn has_resume_sidecar(file: &Path) -> bool {
     state_path(file).exists()
 }
 
+/// One attempt of the connection troubleshooter (v2.5): a probe of
+/// the same URL through one differently-configured client, reported
+/// in plain Persian with the technical detail underneath, so the
+/// result can be copy-pasted back for remote debugging instead of
+/// another round of blind guessing.
+#[derive(Clone, Debug, serde::Serialize)]
+pub struct ProbeAttempt {
+    /// Persian label of the route tried.
+    pub label: String,
+    pub ok: bool,
+    pub status: Option<u16>,
+    pub total: Option<u64>,
+    pub ms: u128,
+    /// Persian failure kind (TLS, proxy, timeout, DNS, HTTP …).
+    pub kind: Option<String>,
+    /// Technical detail (full error chain) for copy-paste reports.
+    pub detail: String,
+}
+
+/// Classify a probe error chain into a plain Persian failure kind
+/// (v2.5). Pure string work — unit-tested.
+pub fn classify_probe_error(text: &str) -> String {
+    let low = text.to_lowercase();
+    if text.contains(FORBIDDEN_MESSAGE) || low.contains("403") {
+        return "خطای HTTP 403 — سرور دسترسی را رد کرد".to_string();
+    }
+    if let Some(pos) = low.find("probe request returned") {
+        let tail = &low[pos + "probe request returned".len()..];
+        let code: String = tail
+            .trim_start()
+            .chars()
+            .take_while(|c| c.is_ascii_digit())
+            .collect();
+        if !code.is_empty() {
+            return format!("خطای HTTP {}", code);
+        }
+        return "خطای HTTP".to_string();
+    }
+    if low.contains("certificate") || low.contains("tls") || low.contains("ssl") {
+        return "خطای TLS / گواهی امنیتی".to_string();
+    }
+    if low.contains("proxy") {
+        return "پراکسی پاسخ نمی‌دهد یا در دسترس نیست".to_string();
+    }
+    if low.contains("timed out") || low.contains("timeout") || low.contains("deadline") {
+        return "مهلت اتصال تمام شد (Timeout)".to_string();
+    }
+    if low.contains("dns")
+        || low.contains("lookup")
+        || low.contains("no such host")
+        || low.contains("name or service")
+    {
+        return "خطای DNS — دامنه پیدا نشد".to_string();
+    }
+    if low.contains("connection refused") || low.contains("connection reset") {
+        return "اتصال رد یا قطع شد (Connection refused/reset)".to_string();
+    }
+    "خطای اتصال".to_string()
+}
+
+/// Metadata of a resume sidecar, for the fresh-link check (v2.5).
+#[derive(Clone, Debug)]
+pub struct SidecarMeta {
+    pub url: String,
+    pub total: Option<u64>,
+    pub etag: Option<String>,
+    pub last_modified: Option<String>,
+    /// True for the single-stream sidecar, false for the segmented one.
+    pub single: bool,
+}
+
+/// Read the metadata of whichever resume sidecar `file` has.
+pub fn sidecar_meta(file: &Path) -> Option<SidecarMeta> {
+    if let Ok(text) = std::fs::read_to_string(state_path(file)) {
+        if let Ok(st) = serde_json::from_str::<ResumeState>(&text) {
+            return Some(SidecarMeta {
+                url: st.url,
+                total: Some(st.total),
+                etag: st.etag,
+                last_modified: st.last_modified,
+                single: false,
+            });
+        }
+    }
+    if let Ok(text) = std::fs::read_to_string(single_state_path(file)) {
+        if let Ok(st) = serde_json::from_str::<SingleState>(&text) {
+            return Some(SidecarMeta {
+                url: st.url,
+                total: st.total,
+                etag: st.etag,
+                last_modified: st.last_modified,
+                single: true,
+            });
+        }
+    }
+    None
+}
+
+/// Point a file's resume sidecar at a new URL (v2.5, fresh link).
+/// Only the URL changes — chunks/bytes/validators stay as recorded.
+pub fn sidecar_set_url(file: &Path, new_url: &str) -> Result<(), String> {
+    let seg = state_path(file);
+    if let Ok(text) = std::fs::read_to_string(&seg) {
+        if let Ok(mut st) = serde_json::from_str::<ResumeState>(&text) {
+            st.url = new_url.to_string();
+            let json = serde_json::to_string(&st).map_err(|e| e.to_string())?;
+            return crate::fsutil::atomic_write(&seg, json.as_bytes())
+                .map_err(|e| e.to_string());
+        }
+    }
+    let single = single_state_path(file);
+    if let Ok(text) = std::fs::read_to_string(&single) {
+        if let Ok(mut st) = serde_json::from_str::<SingleState>(&text) {
+            st.url = new_url.to_string();
+            let json = serde_json::to_string(&st).map_err(|e| e.to_string())?;
+            return crate::fsutil::atomic_write(&single, json.as_bytes())
+                .map_err(|e| e.to_string());
+        }
+    }
+    Err("فایل ادامهٔ دانلود (sidecar) پیدا نشد".to_string())
+}
+
+/// Validate a fresh link against a partial download's sidecar
+/// (v2.5, IDM-style change-URL). Pure logic — the caller probes the
+/// new URL and passes its ProbeInfo. Any doubt refuses: splicing a
+/// DIFFERENT file onto existing bytes would corrupt silently.
+pub fn check_fresh_link(meta: &SidecarMeta, probe: &ProbeInfo) -> Result<(), String> {
+    if !probe.ranges {
+        return Err(
+            "سرورِ لینک تازه از ادامهٔ دانلود (Range) پشتیبانی نمی‌کند؛ لینک دیگری لازم است"
+                .to_string(),
+        );
+    }
+    let (old_total, new_total) = match (meta.total, probe.size) {
+        (Some(a), Some(b)) => (a, b),
+        _ => {
+            return Err(
+                "حجم فایل از لینک تازه یا از فایل نیمه‌کاره مشخص نیست؛ جایگزینی امن نیست"
+                    .to_string(),
+            )
+        }
+    };
+    if old_total != new_total {
+        return Err(format!(
+            "حجم فایل لینک تازه ({} بایت) با فایل نیمه‌کاره ({} بایت) یکی نیست",
+            new_total, old_total
+        ));
+    }
+    if let (Some(a), Some(b)) = (&meta.etag, &probe.etag) {
+        if a != b {
+            return Err(
+                "ETag لینک تازه با فایل نیمه‌کاره فرق دارد؛ احتمالاً فایل دیگری است"
+                    .to_string(),
+            );
+        }
+    }
+    if let (Some(a), Some(b)) = (&meta.last_modified, &probe.last_modified) {
+        if a != b {
+            return Err(
+                "تاریخ ویرایش (Last-Modified) لینک تازه با فایل نیمه‌کاره فرق دارد؛ احتمالاً فایل دیگری است"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(())
+}
+
 /// The URL a file's resume sidecar (segmented or single-stream)
 /// belongs to, if one exists and parses (v2.4.3). Existence alone
 /// does not prove the sidecar describes THIS download — a same-named
@@ -1085,7 +1252,24 @@ impl Engine {
         addr: &str,
         bypass: &str,
     ) -> Result<(reqwest::Client, Option<String>)> {
-        let mut builder = reqwest::Client::builder()
+        Self::build_client_ex(mode, addr, bypass, false)
+    }
+
+    /// build_client with an HTTP/1.1-only variant (v2.5): the
+    /// connection troubleshooter retries a failing route with HTTP/2
+    /// disabled, because some filtered/proxied paths break exactly
+    /// there (ALPN/h2 middlebox failures).
+    fn build_client_ex(
+        mode: &str,
+        addr: &str,
+        bypass: &str,
+        http1_only: bool,
+    ) -> Result<(reqwest::Client, Option<String>)> {
+        let mut builder = reqwest::Client::builder();
+        if http1_only {
+            builder = builder.http1_only();
+        }
+        let mut builder = builder
             .user_agent(BROWSER_UA)
             // TLS backend (v2.4.3): pin rustls EXPLICITLY. The crate
             // is compiled with default-features = false + rustls-tls,
@@ -1219,6 +1403,114 @@ impl Engine {
         Ok(self.probe_full_inner(url, None).await?.0)
     }
 
+    /// probe_full with explicit request headers (cookie/Referer) —
+    /// used by the fresh-link validation (v2.5), which must probe
+    /// the candidate URL exactly as the resumed download will.
+    pub async fn probe_full_cfg(
+        &self,
+        url: &str,
+        cfg: &EngineConfig,
+    ) -> Result<ProbeInfo> {
+        Ok(self.probe_full_inner(url, Some(cfg)).await?.0)
+    }
+
+    /// Connection troubleshooter (v2.5): probe `url` through a small
+    /// matrix of separately-built clients — direct, Windows system
+    /// proxy, the manual proxy from settings (when configured) — and,
+    /// for the first route that fails, once more with HTTP/2
+    /// disabled. Probe only: no file body is downloaded and no real
+    /// download is started. The result is meant to be copied and
+    /// pasted back by the user, ending blind remote debugging.
+    pub async fn troubleshoot(
+        &self,
+        url: &str,
+        proxy: &(String, String, String),
+    ) -> Vec<ProbeAttempt> {
+        let (mode, addr, bypass) = (&proxy.0, &proxy.1, &proxy.2);
+        let mut variants: Vec<(String, &str, &str, &str)> =
+            vec![("مستقیم — بدون پراکسی".to_string(), "none", "", "")];
+        variants.push(("پراکسی سیستم".to_string(), "system", "", ""));
+        if (mode == "http" || mode == "socks5") && !addr.trim().is_empty() {
+            variants.push((
+                "پراکسی دستیِ تنظیمات".to_string(),
+                mode.as_str(),
+                addr.as_str(),
+                bypass.as_str(),
+            ));
+        }
+        let cfg = EngineConfig::default();
+        let mut out: Vec<ProbeAttempt> = Vec::new();
+        let mut first_failure: Option<usize> = None;
+        for (i, (label, m, a, b)) in variants.iter().enumerate() {
+            let attempt = self.troubleshoot_one(label, m, a, b, false, url, &cfg).await;
+            if !attempt.ok && first_failure.is_none() {
+                first_failure = Some(i);
+            }
+            out.push(attempt);
+        }
+        if let Some(i) = first_failure {
+            let (label, m, a, b) = &variants[i];
+            let label = format!("{} + فقط HTTP/1.1", label);
+            let attempt = self.troubleshoot_one(&label, m, a, b, true, url, &cfg).await;
+            out.push(attempt);
+        }
+        out
+    }
+
+    async fn troubleshoot_one(
+        &self,
+        label: &str,
+        mode: &str,
+        addr: &str,
+        bypass: &str,
+        http1: bool,
+        url: &str,
+        cfg: &EngineConfig,
+    ) -> ProbeAttempt {
+        let started = std::time::Instant::now();
+        let client = match Self::build_client_ex(mode, addr, bypass, http1) {
+            Ok((c, _note)) => c,
+            Err(e) => {
+                return ProbeAttempt {
+                    label: label.to_string(),
+                    ok: false,
+                    status: None,
+                    total: None,
+                    ms: started.elapsed().as_millis(),
+                    kind: Some("ساخت کلاینت ناموفق بود".to_string()),
+                    detail: format!("{:?}", e),
+                };
+            }
+        };
+        match self.probe_full_with(&client, url, Some(cfg)).await {
+            Ok((info, _resp)) => ProbeAttempt {
+                label: label.to_string(),
+                ok: true,
+                status: Some(info.status),
+                total: info.size,
+                ms: started.elapsed().as_millis(),
+                kind: None,
+                detail: if info.ranges {
+                    "Range پشتیبانی می‌شود".to_string()
+                } else {
+                    "Range پشتیبانی نمی‌شود (دانلود تک‌جریانی)".to_string()
+                },
+            },
+            Err(e) => {
+                let detail = format!("{:?}", e);
+                ProbeAttempt {
+                    label: label.to_string(),
+                    ok: false,
+                    status: None,
+                    total: None,
+                    ms: started.elapsed().as_millis(),
+                    kind: Some(classify_probe_error(&detail)),
+                    detail,
+                }
+            }
+        }
+    }
+
     /// The probe, with the download's configured headers (cookie /
     /// Referer) applied when `cfg` is given. Returns the info plus,
     /// for a plain-200 answer, the still-open response so the
@@ -1239,7 +1531,21 @@ impl Engine {
         // A download/probe start is the cheap moment to notice a
         // toggled system proxy (v2.4.3).
         self.refresh_system_proxy();
-        let mut req = self.client().get(url);
+        let client = self.client();
+        self.probe_full_with(&client, url, cfg).await
+    }
+
+    /// probe_full_inner through an explicit client (v2.5): the
+    /// connection troubleshooter runs this same probe through
+    /// several differently-configured clients. Never reads the
+    /// body beyond what the probe itself needs.
+    async fn probe_full_with(
+        &self,
+        client: &reqwest::Client,
+        url: &str,
+        cfg: Option<&EngineConfig>,
+    ) -> Result<(ProbeInfo, Option<reqwest::Response>)> {
+        let mut req = client.get(url);
         if let Some(c) = cfg {
             req = apply_cfg_headers(req, c);
         }
@@ -1249,7 +1555,7 @@ impl Engine {
             // range on files they would happily serve whole. Retry
             // once as a plain GET before declaring failure.
             drop(resp);
-            let mut req = self.client().get(url);
+            let mut req = client.get(url);
             if let Some(c) = cfg {
                 req = apply_cfg_headers(req, c);
             }
@@ -3047,6 +3353,76 @@ mod tests {
         );
         assert_eq!(translate_no_proxy_str(""), "");
         assert!(translate_no_proxy("127.*").is_some());
+    }
+
+    #[test]
+    fn classify_probe_error_kinds() {
+        assert!(classify_probe_error("error sending request: tls handshake eof certificate verify failed").contains("TLS"));
+        assert!(classify_probe_error("connect tunnel failed: proxy CONNECT 502").contains("پراکسی"));
+        assert!(classify_probe_error("operation timed out after 15s").contains("Timeout"));
+        assert!(classify_probe_error("dns error: failed to lookup address information").contains("DNS"));
+        assert!(classify_probe_error("probe request returned 404 Not Found").contains("404"));
+        assert!(classify_probe_error(FORBIDDEN_MESSAGE).contains("403"));
+    }
+
+    fn meta(total: Option<u64>, etag: Option<&str>, lm: Option<&str>) -> SidecarMeta {
+        SidecarMeta {
+            url: "https://old.example/f.bin".into(),
+            total,
+            etag: etag.map(|s| s.to_string()),
+            last_modified: lm.map(|s| s.to_string()),
+            single: false,
+        }
+    }
+
+    fn probe_info(size: Option<u64>, ranges: bool, etag: Option<&str>, lm: Option<&str>) -> ProbeInfo {
+        ProbeInfo {
+            size,
+            ranges,
+            name: "f.bin".into(),
+            etag: etag.map(|s| s.to_string()),
+            last_modified: lm.map(|s| s.to_string()),
+            status: 206,
+        }
+    }
+
+    #[test]
+    fn fresh_link_matching_pair_accepted() {
+        let m = meta(Some(100), Some("\"v1\""), Some("Mon"));
+        let p = probe_info(Some(100), true, Some("\"v1\""), Some("Mon"));
+        assert!(check_fresh_link(&m, &p).is_ok());
+        // Validators absent on one side cannot mismatch.
+        let p2 = probe_info(Some(100), true, None, None);
+        assert!(check_fresh_link(&m, &p2).is_ok());
+    }
+
+    #[test]
+    fn fresh_link_size_mismatch_rejected() {
+        let m = meta(Some(100), None, None);
+        let p = probe_info(Some(101), true, None, None);
+        let err = check_fresh_link(&m, &p).unwrap_err();
+        assert!(err.contains("یکی نیست"), "{}", err);
+        // Unknown size on either side also refuses.
+        assert!(check_fresh_link(&m, &probe_info(None, true, None, None)).is_err());
+        assert!(check_fresh_link(&meta(None, None, None), &p).is_err());
+    }
+
+    #[test]
+    fn fresh_link_etag_mismatch_rejected() {
+        let m = meta(Some(100), Some("\"v1\""), None);
+        let p = probe_info(Some(100), true, Some("\"v2\""), None);
+        assert!(check_fresh_link(&m, &p).unwrap_err().contains("ETag"));
+        // Last-Modified mismatch refuses too.
+        let m2 = meta(Some(100), None, Some("Mon"));
+        let p2 = probe_info(Some(100), true, None, Some("Tue"));
+        assert!(check_fresh_link(&m2, &p2).is_err());
+    }
+
+    #[test]
+    fn fresh_link_no_range_rejected() {
+        let m = meta(Some(100), Some("\"v1\""), None);
+        let p = probe_info(Some(100), false, Some("\"v1\""), None);
+        assert!(check_fresh_link(&m, &p).unwrap_err().contains("Range"));
     }
 
     #[test]
